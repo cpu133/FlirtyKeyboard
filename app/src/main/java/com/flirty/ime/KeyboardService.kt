@@ -38,6 +38,8 @@ class KeyboardService : InputMethodService() {
     private lateinit var candidateScroll: HorizontalScrollView
     private lateinit var keysArea: LinearLayout
 
+    private enum class ShiftState { OFF, ONCE, LOCKED }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val composing = StringBuilder()
     private var flirtMode = false
@@ -45,7 +47,9 @@ class KeyboardService : InputMethodService() {
     private var englishMode = false
     private var numberMode = false
     private var symbolMode = false
-    private var capsMode = false
+    private var shiftState = ShiftState.OFF
+    private var lastShiftTapTime = 0L
+    private var aiBusy = false
 
     private var backspaceRunnable: Runnable? = null
     private var flirtTopBtn: Button? = null
@@ -67,7 +71,11 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        engine = PinyinEngine(this)
+        engine = PinyinEngine(this) {
+            mainHandler.post {
+                if (composing.isNotEmpty()) updateCandidates()
+            }
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -512,8 +520,73 @@ class KeyboardService : InputMethodService() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
+    private fun attachLongPressTouch(
+        view: View,
+        optionsProvider: () -> List<String>,
+        onTap: () -> Unit,
+        onLongPressChosen: (String) -> Unit
+    ) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var popupShown = false
+        var cancelled = false
+
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    popupShown = false
+                    cancelled = false
+                    cancelLongPress()
+                    val r = Runnable {
+                        if (cancelled) return@Runnable
+                        popupShown = true
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        showKeyPopup(v, optionsProvider())
+                    }
+                    longPressRunnable = r
+                    mainHandler.postDelayed(r, 320L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (popupShown) {
+                        updatePopupSelection(event.rawX)
+                    } else if (!cancelled && (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28))) {
+                        cancelled = true
+                        v.isPressed = false
+                        cancelLongPress()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.isPressed = false
+                    cancelLongPress()
+                    if (popupShown) {
+                        val chosen = popupOptions.getOrNull(popupSelectedIndex)
+                        dismissKeyPopup()
+                        if (chosen != null) onLongPressChosen(chosen)
+                    } else if (!cancelled) {
+                        onTap()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    cancelled = true
+                    cancelLongPress()
+                    dismissKeyPopup()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun letterKeyView(lowerCh: Char): View {
-        val displayLetter = if (capsMode) lowerCh.uppercase() else lowerCh.toString()
+        val isUpper = shiftState != ShiftState.OFF
+        val displayLetter = if (isUpper) lowerCh.uppercase() else lowerCh.toString()
         val hint = keyHints[lowerCh].orEmpty()
 
         val container = FrameLayout(this).apply {
@@ -549,77 +622,40 @@ class KeyboardService : InputMethodService() {
             FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         )
 
-        var downRawX = 0f
-        var downRawY = 0f
-        var popupShown = false
-
-        container.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.isPressed = true
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    popupShown = false
-                    cancelLongPress()
-                    val r = Runnable {
-                        popupShown = true
-                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        val opts = buildList {
-                            if (hint.isNotEmpty()) add(hint)
-                            add(lowerCh.uppercase())
-                            add(lowerCh.toString())
-                        }
-                        showKeyPopup(v, opts)
+        attachLongPressTouch(
+            view = container,
+            optionsProvider = {
+                buildList {
+                    if (hint.isNotEmpty()) add(hint)
+                    add(lowerCh.uppercase())
+                    add(lowerCh.toString())
+                }
+            },
+            onTap = {
+                try {
+                    onKey(displayLetter)
+                } catch (e: Throwable) {
+                    logError("key:$displayLetter", e)
+                    Toast.makeText(
+                        this@KeyboardService,
+                        "出错: ${e.message ?: e}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onLongPressChosen = { chosen ->
+                try {
+                    if (composing.isNotEmpty()) commitPinyin()
+                    currentInputConnection?.commitText(chosen, 1)
+                    if (shiftState == ShiftState.ONCE) {
+                        shiftState = ShiftState.OFF
+                        buildKeyboard()
                     }
-                    longPressRunnable = r
-                    mainHandler.postDelayed(r, 320L)
-                    true
+                } catch (e: Throwable) {
+                    logError("longpress:$chosen", e)
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    if (popupShown) {
-                        updatePopupSelection(event.rawX)
-                    } else if (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28)) {
-                        cancelLongPress()
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    v.isPressed = false
-                    cancelLongPress()
-                    if (popupShown) {
-                        val chosen = popupOptions.getOrNull(popupSelectedIndex)
-                        dismissKeyPopup()
-                        if (chosen != null) {
-                            try {
-                                if (composing.isNotEmpty()) commitPinyin()
-                                currentInputConnection?.commitText(chosen, 1)
-                            } catch (e: Throwable) {
-                                logError("longpress:$chosen", e)
-                            }
-                        }
-                    } else {
-                        try {
-                            onKey(displayLetter)
-                        } catch (e: Throwable) {
-                            logError("key:$displayLetter", e)
-                            Toast.makeText(
-                                this@KeyboardService,
-                                "出错: ${e.message ?: e}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    v.isPressed = false
-                    cancelLongPress()
-                    dismissKeyPopup()
-                    true
-                }
-                else -> false
             }
-        }
+        )
 
         return container
     }
@@ -635,7 +671,6 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun punctKeyView(primary: String, alt: String, w: Int = 36): View {
         val btn = TextView(this).apply {
             text = primary
@@ -649,55 +684,90 @@ class KeyboardService : InputMethodService() {
             }
         }
 
+        attachLongPressTouch(
+            view = btn,
+            optionsProvider = { listOf(alt, primary) },
+            onTap = {
+                if (composing.isNotEmpty()) commitPinyin()
+                currentInputConnection?.commitText(primary, 1)
+            },
+            onLongPressChosen = { chosen ->
+                if (composing.isNotEmpty()) commitPinyin()
+                currentInputConnection?.commitText(chosen, 1)
+            }
+        )
+        return btn
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun spaceKeyView(): View {
+        val btn = TextView(this).apply {
+            text = "空格"
+            textSize = 14f
+            setTextColor(0xFFEFEFEF.toInt())
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        }
+
+        val triggerSlop = dp(14).toFloat()
+        val stepPx = dp(12).toFloat().coerceAtLeast(1f)
         var downRawX = 0f
-        var downRawY = 0f
-        var popupShown = false
+        var lastCursorX = 0f
+        var draggingCursor = false
 
         btn.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
                     downRawX = event.rawX
-                    downRawY = event.rawY
-                    popupShown = false
-                    cancelLongPress()
-                    val r = Runnable {
-                        popupShown = true
-                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        showKeyPopup(v, listOf(alt, primary))
-                    }
-                    longPressRunnable = r
-                    mainHandler.postDelayed(r, 320L)
+                    lastCursorX = event.rawX
+                    draggingCursor = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (popupShown) {
-                        updatePopupSelection(event.rawX)
-                    } else if (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28)) {
-                        cancelLongPress()
+                    if (composing.isEmpty()) {
+                        if (!draggingCursor && abs(event.rawX - downRawX) >= triggerSlop) {
+                            draggingCursor = true
+                            lastCursorX = event.rawX
+                            btn.text = "◀ 光标 ▶"
+                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        }
+                        if (draggingCursor) {
+                            var dx = event.rawX - lastCursorX
+                            while (dx >= stepPx) {
+                                sendKeyDownUp(KeyEvent.KEYCODE_DPAD_RIGHT)
+                                lastCursorX += stepPx
+                                dx = event.rawX - lastCursorX
+                            }
+                            while (dx <= -stepPx) {
+                                sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
+                                lastCursorX -= stepPx
+                                dx = event.rawX - lastCursorX
+                            }
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
-                    cancelLongPress()
-                    if (popupShown) {
-                        val chosen = popupOptions.getOrNull(popupSelectedIndex)
-                        dismissKeyPopup()
-                        if (chosen != null) {
-                            if (composing.isNotEmpty()) commitPinyin()
-                            currentInputConnection?.commitText(chosen, 1)
-                        }
+                    if (draggingCursor) {
+                        btn.text = "空格"
+                        draggingCursor = false
                     } else {
-                        if (composing.isNotEmpty()) commitPinyin()
-                        currentInputConnection?.commitText(primary, 1)
+                        onKey("空格")
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
-                    cancelLongPress()
-                    dismissKeyPopup()
+                    if (draggingCursor) {
+                        btn.text = "空格"
+                        draggingCursor = false
+                    }
                     true
                 }
                 else -> false
@@ -718,19 +788,39 @@ class KeyboardService : InputMethodService() {
                 val r = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    // 第 2 行 9 键左右各留约半键缩进，与第 1 行 10 键保持等宽对齐
+                    if (ri == 1) setPadding(dp(16), 0, dp(16), 0)
                 }
                 if (ri == letterRows.size - 1) {
+                    val shiftLabel = if (shiftState == ShiftState.LOCKED) "⇪" else "⇧"
                     val sh = keyButton(
-                        label = "⇧",
+                        label = shiftLabel,
                         w = 46,
                         isFunc = true,
-                        active = capsMode,
+                        active = shiftState != ShiftState.OFF,
                         textSp = 17f,
-                        textColor = if (capsMode) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
+                        textColor = if (shiftState != ShiftState.OFF) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
                     ).apply {
+                        if (shiftState == ShiftState.LOCKED) {
+                            background = makeKeyBg(0xFF6363A6.toInt(), 0xFF7474BA.toInt())
+                        }
                         setOnClickListener {
                             if (composing.isNotEmpty()) commitPinyin()
-                            capsMode = !capsMode
+                            val now = System.currentTimeMillis()
+                            shiftState = when (shiftState) {
+                                ShiftState.OFF -> {
+                                    lastShiftTapTime = now
+                                    ShiftState.ONCE
+                                }
+                                ShiftState.ONCE -> {
+                                    if (now - lastShiftTapTime <= 350L) {
+                                        ShiftState.LOCKED
+                                    } else {
+                                        ShiftState.OFF
+                                    }
+                                }
+                                ShiftState.LOCKED -> ShiftState.OFF
+                            }
                             buildKeyboard()
                         }
                     }
@@ -819,7 +909,7 @@ class KeyboardService : InputMethodService() {
         val commaAlt = if (englishMode) "，" else ","
         bottom.addView(punctKeyView(commaPrimary, commaAlt, w = 36))
 
-        bottom.addView(keyButton("空格", w = 0, isFunc = false, textSp = 14f))
+        bottom.addView(spaceKeyView())
 
         val periodPrimary = if (englishMode) "." else "。"
         val periodAlt = if (englishMode) "。" else "."
@@ -877,6 +967,10 @@ class KeyboardService : InputMethodService() {
         col.addView(sectionLabel("🤖 AI 回复"))
         val aiBtn = phraseButton("点我让 AI 接话").apply {
             setOnClickListener {
+                if (aiBusy) {
+                    Toast.makeText(this@KeyboardService, "AI 正在思考中，请稍候…", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 val ctx = lastContext.ifEmpty { readClipboard() }.also { lastContext = it }
                 if (ctx.isEmpty()) {
                     Toast.makeText(this@KeyboardService, "先复制对方那句，再点 AI 回复", Toast.LENGTH_SHORT).show()
@@ -891,10 +985,15 @@ class KeyboardService : InputMethodService() {
                     ).show()
                     return@setOnClickListener
                 }
-                Toast.makeText(this@KeyboardService, "AI 在想…", Toast.LENGTH_SHORT).show()
+                aiBusy = true
+                text = "🤖 AI 思考中…"
+                isEnabled = false
                 Thread {
                     val (reply, err) = aiReply(conf, ctx)
                     mainHandler.post {
+                        aiBusy = false
+                        text = "点我让 AI 接话"
+                        isEnabled = true
                         if (reply != null) {
                             currentInputConnection?.commitText(reply, 1)
                             Toast.makeText(this@KeyboardService, reply, Toast.LENGTH_SHORT).show()
@@ -968,6 +1067,10 @@ class KeyboardService : InputMethodService() {
         when (label) {
             "撩" -> {
                 if (composing.isNotEmpty()) commitPinyin()
+                stopBackspaceRepeat()
+                cancelLongPress()
+                dismissKeyPopup()
+                val targetHeight = keysArea.height.takeIf { it >= dp(160) } ?: dp(216)
                 flirtMode = !flirtMode
                 if (flirtMode) {
                     lastContext = readClipboard()
@@ -975,7 +1078,7 @@ class KeyboardService : InputMethodService() {
                     keysArea.addView(
                         ScrollView(this).apply {
                             addView(buildFlirtPanel())
-                            layoutParams = LinearLayout.LayoutParams(-1, dp(260))
+                            layoutParams = LinearLayout.LayoutParams(-1, targetHeight)
                         }
                     )
                 } else {
@@ -992,9 +1095,13 @@ class KeyboardService : InputMethodService() {
                 if (label.isEmpty()) return
                 val ch = label[0]
                 val isAsciiLetter = label.length == 1 && (ch in 'a'..'z' || ch in 'A'..'Z')
-                if (capsMode && isAsciiLetter) {
+                if (shiftState != ShiftState.OFF && isAsciiLetter) {
                     if (composing.isNotEmpty()) commitPinyin()
                     currentInputConnection?.commitText(label.uppercase(), 1)
+                    if (shiftState == ShiftState.ONCE) {
+                        shiftState = ShiftState.OFF
+                        buildKeyboard()
+                    }
                 } else if (englishMode || !isAsciiLetter) {
                     if (composing.isNotEmpty()) commitPinyin()
                     currentInputConnection?.commitText(label, 1)

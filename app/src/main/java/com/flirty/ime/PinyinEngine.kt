@@ -8,7 +8,10 @@ import org.json.JSONObject
  * words.json 为按词频排序的词表。
  * 单字表体积小同步加载；词库异步加载并按首字母分桶，避免阻塞主线程与全表扫描。
  */
-class PinyinEngine(context: Context) {
+class PinyinEngine(
+    context: Context,
+    private val onWordsLoaded: (() -> Unit)? = null
+) {
 
     private val appContext = context.applicationContext
 
@@ -66,6 +69,7 @@ class PinyinEngine(context: Context) {
                 }
                 words = m
                 wordsByFirstChar = buckets
+                onWordsLoaded?.invoke()
             } catch (_: Throwable) {
                 // 词库加载失败时仍可使用单字表
             }
