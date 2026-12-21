@@ -51,9 +51,16 @@ class KeyboardService : InputMethodService() {
     private var englishMode = false
     private var numberMode = false
     private var symbolMode = false
+    private var t9Mode = false
+    private var t9LockedSyl = ""
     private var shiftState = ShiftState.OFF
     private var lastShiftTapTime = 0L
     private var aiBusy = false
+
+    private var t9SideBar: LinearLayout? = null
+    private var multiTapDigit: Char = '\u0000'
+    private var multiTapIndex: Int = 0
+    private var multiTapRunnable: Runnable? = null
 
     private val clipboardHistory = ArrayDeque<String>()
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
@@ -80,6 +87,8 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        t9Mode = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean("layout_t9", false)
         engine = PinyinEngine(this) {
             mainHandler.post {
                 if (composing.isNotEmpty()) updateCandidates()
@@ -384,16 +393,22 @@ class KeyboardService : InputMethodService() {
                 if (sessionPinyin.isNotEmpty()) {
                     sessionPinyin.deleteCharAt(sessionPinyin.length - 1)
                 }
+                if (t9LockedSyl.isNotEmpty() && composing.length < t9LockedSyl.length) {
+                    t9LockedSyl = ""
+                }
                 syncComposingToEditor()
+                updateT9SideBar()
                 updateCandidates()
             }
             selectedPrefix.isNotEmpty() -> {
                 selectedPrefix.deleteCharAt(selectedPrefix.length - 1)
                 if (selectedPrefix.isEmpty()) sessionPinyin.clear()
                 syncComposingToEditor()
+                updateT9SideBar()
                 updateCandidates()
             }
             else -> {
+                cancelMultiTap(commit = false)
                 if (lastCommitted.isNotEmpty()) {
                     lastCommitted = ""
                     updateCandidates()
@@ -1148,13 +1163,361 @@ class KeyboardService : InputMethodService() {
         return btn
     }
 
+    private fun toggleT9Layout() {
+        if (hasComposing()) commitPinyin()
+        cancelMultiTap(commit = true)
+        t9Mode = !t9Mode
+        t9LockedSyl = ""
+        numberMode = false
+        symbolMode = false
+        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean("layout_t9", t9Mode)
+            .apply()
+        buildKeyboard()
+        updateCandidates()
+        Toast.makeText(
+            this,
+            if (t9Mode) "已切换为九宫格（9键）" else "已切换为全键盘（26键）",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun cancelMultiTap(commit: Boolean) {
+        multiTapRunnable?.let { mainHandler.removeCallbacks(it) }
+        multiTapRunnable = null
+        if (multiTapDigit != '\u0000') {
+            if (commit) {
+                currentInputConnection?.finishComposingText()
+                if (shiftState == ShiftState.ONCE) {
+                    shiftState = ShiftState.OFF
+                    buildKeyboard()
+                }
+            }
+            multiTapDigit = '\u0000'
+            multiTapIndex = 0
+        }
+    }
+
+    private fun handleT9DigitTap(digit: Char, letters: String) {
+        if (!englishMode) {
+            if (digit == '1') {
+                if (hasComposing()) commitPinyin()
+                commitTextAndClear("，", trackPrediction = false)
+                return
+            }
+            composing.append(digit)
+            sessionPinyin.append(digit)
+            syncComposingToEditor()
+            updateT9SideBar()
+            updateCandidates()
+            return
+        }
+
+        // 9键英文模式：经典连按（multi-tap）循环选字母
+        val pool = if (digit == '1') "@#/.,?!" else letters + digit
+        val sameKey = (multiTapDigit == digit && multiTapRunnable != null)
+        multiTapRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (sameKey) {
+            multiTapIndex = (multiTapIndex + 1) % pool.length
+        } else {
+            if (multiTapDigit != '\u0000') {
+                currentInputConnection?.finishComposingText()
+                if (shiftState == ShiftState.ONCE) {
+                    shiftState = ShiftState.OFF
+                    buildKeyboard()
+                }
+            }
+            multiTapDigit = digit
+            multiTapIndex = 0
+        }
+        val rawCh = pool[multiTapIndex]
+        val outCh = if (shiftState != ShiftState.OFF && rawCh in 'a'..'z') rawCh.uppercaseChar() else rawCh
+        currentInputConnection?.setComposingText(outCh.toString(), 1)
+        val r = Runnable {
+            cancelMultiTap(commit = true)
+        }
+        multiTapRunnable = r
+        mainHandler.postDelayed(r, 650L)
+    }
+
+    private fun t9KeyView(digit: Char, letters: String): View {
+        val displayLetters = when {
+            digit == '1' -> if (englishMode) "@#/" else "，。？"
+            shiftState != ShiftState.OFF -> letters.uppercase()
+            else -> letters.uppercase()
+        }
+        val container = FrameLayout(this).apply {
+            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        }
+        container.addView(
+            TextView(this).apply {
+                text = digit.toString()
+                textSize = 10f
+                setTextColor(0xFF8E8EA8.toInt())
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                includeFontPadding = false
+                setPadding(0, dp(2), 0, 0)
+            },
+            FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+        )
+        container.addView(
+            TextView(this).apply {
+                text = displayLetters
+                textSize = 15.5f
+                setTextColor(0xFFEFEFEF.toInt())
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                includeFontPadding = false
+                setPadding(0, 0, 0, dp(6))
+            },
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        )
+
+        val longOpts = if (digit == '1') {
+            listOf("@", "1", "？", "！")
+        } else {
+            val base = letters.map { ch ->
+                if (shiftState != ShiftState.OFF) ch.uppercase() else ch.toString()
+            }
+            listOf(digit.toString()) + base
+        }
+        val defIdx = if (digit == '1') 1 else 0
+
+        attachLongPressTouch(
+            view = container,
+            previewLabel = if (digit == '1') "1" else displayLetters,
+            optionsProvider = { longOpts },
+            defaultIndex = defIdx,
+            onTap = { handleT9DigitTap(digit, letters) },
+            onLongPressChosen = { chosen ->
+                cancelMultiTap(commit = true)
+                if (hasComposing()) commitPinyin()
+                commitTextAndClear(chosen, trackPrediction = false)
+                if (shiftState == ShiftState.ONCE) {
+                    shiftState = ShiftState.OFF
+                    buildKeyboard()
+                }
+            }
+        )
+        return container
+    }
+
+    private fun updateT9SideBar() {
+        val side = t9SideBar ?: return
+        side.removeAllViews()
+        if (!t9Mode || englishMode || composing.isEmpty()) {
+            val puncts = if (englishMode) listOf(",", ".", "?") else listOf("，", "。", "？")
+            for (p in puncts) {
+                val btn = Button(this).apply {
+                    text = p
+                    isAllCaps = false
+                    textSize = 17f
+                    setTextColor(0xFFEFEFEF.toInt())
+                    background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                    setPadding(0, 0, 0, 0)
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = 0
+                    minimumHeight = 0
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                        setMargins(dp(2), dp(3), dp(2), dp(3))
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        cancelMultiTap(commit = true)
+                        if (hasComposing()) commitPinyin()
+                        commitTextAndClear(p, trackPrediction = false)
+                    }
+                }
+                side.addView(btn)
+            }
+            return
+        }
+
+        // 输入 T9 数字时，左侧栏动态切换为匹配的拼音音节筛选列表
+        val syls = engine.t9LeadingSyllables(composing.toString(), limit = 6)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        for (syl in syls) {
+            val locked = (syl == t9LockedSyl)
+            val chip = Button(this).apply {
+                text = syl
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(if (locked) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt())
+                background = if (locked) {
+                    makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+                } else {
+                    makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                }
+                setPadding(0, 0, 0, 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    t9LockedSyl = if (t9LockedSyl == syl) "" else syl
+                    updateT9SideBar()
+                    updateCandidates()
+                }
+            }
+            col.addView(chip)
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(col)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(156))
+        }
+        side.addView(scroll)
+    }
+
+    private fun buildT9MainRows() {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // 左侧栏（空闲为常用标点，打字时自动切换为拼音音节筛选）
+        val side = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(46), -2)
+        }
+        t9SideBar = side
+        updateT9SideBar()
+        body.addView(side)
+
+        // 中间 3x3 九宫格
+        val center = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val grid = listOf(
+            listOf('1' to "", '2' to "abc", '3' to "def"),
+            listOf('4' to "ghi", '5' to "jkl", '6' to "mno"),
+            listOf('7' to "pqrs", '8' to "tuv", '9' to "wxyz")
+        )
+        for (row in grid) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for ((digit, letters) in row) {
+                r.addView(t9KeyView(digit, letters))
+            }
+            center.addView(r, LinearLayout.LayoutParams(-1, -2))
+        }
+        body.addView(center)
+
+        // 右侧功能列：退格 / 重输(！) / ⇧(或0)
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(52), -2)
+        }
+        rightCol.addView(backspaceButton().apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        })
+
+        val clearOrBang = keyButton(
+            label = "重输",
+            w = 0,
+            isFunc = true,
+            textSp = 13f
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                cancelMultiTap(commit = false)
+                if (hasComposing()) {
+                    composing.clear()
+                    selectedPrefix.clear()
+                    sessionPinyin.clear()
+                    t9LockedSyl = ""
+                    syncComposingToEditor()
+                    updateT9SideBar()
+                    updateCandidates()
+                } else {
+                    commitTextAndClear(if (englishMode) "!" else "！", trackPrediction = false)
+                }
+            }
+        }
+        rightCol.addView(clearOrBang)
+
+        if (englishMode) {
+            val shiftLabel = if (shiftState == ShiftState.LOCKED) "⇪" else "⇧"
+            val sh = keyButton(
+                label = shiftLabel,
+                w = 0,
+                isFunc = true,
+                active = shiftState != ShiftState.OFF,
+                textSp = 17f,
+                textColor = if (shiftState != ShiftState.OFF) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                    setMargins(dp(2), dp(3), dp(2), dp(3))
+                }
+                if (shiftState == ShiftState.LOCKED) {
+                    background = makeKeyBg(0xFF6363A6.toInt(), 0xFF7474BA.toInt())
+                }
+                setOnClickListener {
+                    cancelMultiTap(commit = true)
+                    val now = System.currentTimeMillis()
+                    shiftState = when (shiftState) {
+                        ShiftState.OFF -> {
+                            lastShiftTapTime = now
+                            ShiftState.ONCE
+                        }
+                        ShiftState.ONCE -> if (now - lastShiftTapTime <= 350L) ShiftState.LOCKED else ShiftState.OFF
+                        ShiftState.LOCKED -> ShiftState.OFF
+                    }
+                    buildKeyboard()
+                }
+            }
+            rightCol.addView(sh)
+        } else {
+            val zeroBtn = keyButton("0", w = 0, isFunc = true, textSp = 16f).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                    setMargins(dp(2), dp(3), dp(2), dp(3))
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (hasComposing()) commitPinyin()
+                    commitTextAndClear("0", trackPrediction = false)
+                }
+            }
+            rightCol.addView(zeroBtn)
+        }
+        body.addView(rightCol)
+
+        keysArea.addView(body, LinearLayout.LayoutParams(-1, -2))
+    }
+
     private fun buildKeyboard() {
         stopBackspaceRepeat()
         cancelLongPress()
+        cancelMultiTap(commit = true)
         dismissKeyPopup()
+        t9SideBar = null
         keysArea.removeAllViews()
 
-        if (!numberMode && !symbolMode) {
+        if (!numberMode && !symbolMode && t9Mode) {
+            buildT9MainRows()
+        } else if (!numberMode && !symbolMode) {
             val letterRows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
             for ((ri, row) in letterRows.withIndex()) {
                 val r = LinearLayout(this).apply {
@@ -1277,15 +1640,23 @@ class KeyboardService : InputMethodService() {
         }
         bottom.addView(nb)
 
-        val commaPrimary = if (englishMode) "," else "，"
-        val commaAlt = if (englishMode) "，" else ","
-        bottom.addView(punctKeyView(commaPrimary, commaAlt, w = 36))
+        if (t9Mode && !numberMode && !symbolMode) {
+            val switch26 = keyButton("26键", w = 46, isFunc = true, textSp = 13f, textColor = 0xFF7DD3FC.toInt()).apply {
+                setOnClickListener { toggleT9Layout() }
+            }
+            bottom.addView(switch26)
+            bottom.addView(spaceKeyView())
+        } else {
+            val commaPrimary = if (englishMode) "," else "，"
+            val commaAlt = if (englishMode) "，" else ","
+            bottom.addView(punctKeyView(commaPrimary, commaAlt, w = 36))
 
-        bottom.addView(spaceKeyView())
+            bottom.addView(spaceKeyView())
 
-        val periodPrimary = if (englishMode) "." else "。"
-        val periodAlt = if (englishMode) "。" else "."
-        bottom.addView(punctKeyView(periodPrimary, periodAlt, w = 36))
+            val periodPrimary = if (englishMode) "." else "。"
+            val periodAlt = if (englishMode) "。" else "."
+            bottom.addView(punctKeyView(periodPrimary, periodAlt, w = 36))
+        }
 
         val lb = keyButton(
             label = if (englishMode) "EN" else "中",
@@ -1619,7 +1990,9 @@ class KeyboardService : InputMethodService() {
         selectedPrefix.clear()
         composing.clear()
         sessionPinyin.clear()
+        t9LockedSyl = ""
         lastCommitted = if (trackPrediction) text else ""
+        updateT9SideBar()
         updateCandidates()
     }
 
@@ -1628,15 +2001,17 @@ class KeyboardService : InputMethodService() {
         val consumed = cand.consumed.coerceIn(1, curPy.length.coerceAtLeast(1))
         if (consumed >= curPy.length) {
             val finalText = selectedPrefix.toString() + cand.text
-            val fullPy = sessionPinyin.toString().ifEmpty { curPy }
+            val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString().ifEmpty { curPy }
             engine.recordSelection(fullPy, finalText, lastCommitted)
             commitTextAndClear(finalText, trackPrediction = true)
         } else {
             val consumedPy = curPy.substring(0, consumed)
-            engine.recordSelection(consumedPy, cand.text)
+            if (!t9Mode) engine.recordSelection(consumedPy, cand.text)
             selectedPrefix.append(cand.text)
             composing.delete(0, consumed)
+            t9LockedSyl = ""
             syncComposingToEditor()
+            updateT9SideBar()
             updateCandidates()
         }
     }
@@ -1645,14 +2020,18 @@ class KeyboardService : InputMethodService() {
         if (!hasComposing()) return
         if (composing.isEmpty()) {
             val finalText = selectedPrefix.toString()
-            val fullPy = sessionPinyin.toString()
+            val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString()
             if (fullPy.isNotEmpty()) engine.recordSelection(fullPy, finalText, lastCommitted)
             commitTextAndClear(finalText, trackPrediction = true)
             return
         }
-        val best = engine.candidatesWithSpan(composing.toString()).firstOrNull()
+        val best = if (t9Mode && !englishMode) {
+            engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl).firstOrNull()
+        } else {
+            engine.candidatesWithSpan(composing.toString()).firstOrNull()
+        }
         val finalText = selectedPrefix.toString() + (best?.text ?: composing.toString())
-        val fullPy = sessionPinyin.toString().ifEmpty { composing.toString() }
+        val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString().ifEmpty { composing.toString() }
         engine.recordSelection(fullPy, finalText, lastCommitted)
         commitTextAndClear(finalText, trackPrediction = true)
     }
@@ -1680,7 +2059,16 @@ class KeyboardService : InputMethodService() {
                 return
             }
 
-            // 键盘空闲态：提供「模糊音」快捷开关 + 选词后下一词联想
+            // 键盘空闲态：提供「9键/26键」+「模糊音」快捷开关 + 选词后下一词联想
+            candidateBar.addView(
+                candButton(
+                    label = if (t9Mode) "26键" else "9键",
+                    textColor = 0xFF7DD3FC.toInt()
+                ) {
+                    toggleT9Layout()
+                }.apply { textSize = 12f }
+            )
+
             val fuzzyOn = engine.fuzzyPinyin
             candidateBar.addView(
                 candButton(
@@ -1712,7 +2100,11 @@ class KeyboardService : InputMethodService() {
             return
         }
 
-        val rawDisplay = selectedPrefix.toString() + composing.toString()
+        val rawDisplay = if (t9Mode && !englishMode && t9LockedSyl.isNotEmpty()) {
+            selectedPrefix.toString() + t9LockedSyl + composing.toString().drop(t9LockedSyl.length.coerceAtMost(composing.length))
+        } else {
+            selectedPrefix.toString() + composing.toString()
+        }
         // 组合原文预览（点击可直接上屏当前组合原文）
         candidateBar.addView(
             candButton(rawDisplay, textColor = 0xFF7DD3FC.toInt()) {
@@ -1721,7 +2113,11 @@ class KeyboardService : InputMethodService() {
         )
 
         if (composing.isNotEmpty()) {
-            val cands = engine.candidatesWithSpan(composing.toString())
+            val cands = if (t9Mode && !englishMode) {
+                engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl)
+            } else {
+                engine.candidatesWithSpan(composing.toString())
+            }
             for (c in cands) {
                 candidateBar.addView(candButton(c.text) { selectCandidate(c) })
             }
@@ -1754,16 +2150,21 @@ class KeyboardService : InputMethodService() {
         super.onStartInput(attribute, restarting)
         stopBackspaceRepeat()
         cancelLongPress()
+        cancelMultiTap(commit = false)
         dismissKeyPopup()
         composing.clear()
         selectedPrefix.clear()
         sessionPinyin.clear()
+        t9LockedSyl = ""
         lastCommitted = ""
         lastContext = ""
-        // 同步设置页可能修改过的模糊音偏好
-        engine.fuzzyPinyin = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-            .getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)
-        if (panelMode != PanelMode.KEYBOARD && ::keysArea.isInitialized) {
+        // 同步设置页可能修改过的模糊音与布局偏好
+        val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        engine.fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)
+        val savedT9 = prefs.getBoolean("layout_t9", t9Mode)
+        val layoutChanged = savedT9 != t9Mode
+        t9Mode = savedT9
+        if ((panelMode != PanelMode.KEYBOARD || layoutChanged) && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
             buildKeyboard()
         }
@@ -1775,17 +2176,21 @@ class KeyboardService : InputMethodService() {
         super.onFinishInput()
         stopBackspaceRepeat()
         cancelLongPress()
+        cancelMultiTap(commit = false)
         dismissKeyPopup()
         composing.clear()
         selectedPrefix.clear()
         sessionPinyin.clear()
+        t9LockedSyl = ""
         lastCommitted = ""
+        updateT9SideBar()
         updateCandidates()
     }
 
     override fun onDestroy() {
         stopBackspaceRepeat()
         cancelLongPress()
+        cancelMultiTap(commit = false)
         dismissKeyPopup()
         try {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager

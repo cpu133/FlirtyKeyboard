@@ -37,6 +37,7 @@ class SettingsActivity : Activity() {
     private lateinit var flirtLabel: TextView
     private lateinit var flirtSeek: SeekBar
     private lateinit var fuzzySwitch: Switch
+    private lateinit var t9Switch: Switch
     private lateinit var testBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +46,7 @@ class SettingsActivity : Activity() {
         val cfg = AiClient.loadConfig(this)
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
+        val t9Enabled = prefs.getBoolean("layout_t9", false)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(0xFF141420.toInt())
@@ -229,6 +231,23 @@ class SettingsActivity : Activity() {
         }
         fuzzyRow.addView(fuzzySwitch)
         imeCard.addView(fuzzyRow)
+
+        val t9Row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        t9Row.addView(TextView(this).apply {
+            text = "默认使用九宫格（9键）拼音布局"
+            textSize = 14f
+            setTextColor(0xFFEFEFEF.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        t9Switch = Switch(this).apply {
+            isChecked = t9Enabled
+        }
+        t9Row.addView(t9Switch)
+        imeCard.addView(t9Row)
         root.addView(imeCard)
 
         // 操作按钮行
@@ -328,6 +347,7 @@ class SettingsActivity : Activity() {
         getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
             .edit()
             .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
+            .putBoolean("layout_t9", t9Switch.isChecked)
             .apply()
         return cfg
     }

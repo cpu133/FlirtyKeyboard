@@ -64,6 +64,28 @@ class PinyinEngine(
     @Volatile
     private var wordsByFirstChar: Map<Char, List<Pair<String, List<String>>>> = emptyMap()
 
+    /** 九宫格（T9）索引：数字串 -> 合法音节列表（按常用度排序）。 */
+    private val t9Syllables: Map<String, List<String>> = run {
+        val map = HashMap<String, ArrayList<String>>()
+        for (syl in dict.keys) {
+            val code = pinyinToT9(syl)
+            map.getOrPut(code) { ArrayList() }.add(syl)
+        }
+        // 候选字越多的音节通常越常用，排前面
+        for (list in map.values) {
+            list.sortByDescending { dict[it]?.length ?: 0 }
+        }
+        map
+    }
+
+    /** 九宫格词库索引：T9数字串 -> [(全拼, 词条)]，保持词频顺序。 */
+    @Volatile
+    private var t9Words: Map<String, List<Pair<String, String>>> = emptyMap()
+
+    /** 九宫格词库按首数字分桶，用于前缀联想。 */
+    @Volatile
+    private var t9WordsByFirstDigit: Map<Char, List<Pair<String, Pair<String, String>>>> = emptyMap()
+
     /** 个人自学习词频：pinyin -> { word -> count } */
     private val userFreq = HashMap<String, MutableMap<String, Int>>()
 
@@ -244,6 +266,8 @@ class PinyinEngine(
                 val obj = JSONObject(json)
                 val m = LinkedHashMap<String, List<String>>(obj.length())
                 val buckets = HashMap<Char, ArrayList<Pair<String, List<String>>>>(26)
+                val t9Map = HashMap<String, ArrayList<Pair<String, String>>>(obj.length())
+                val t9Buckets = HashMap<Char, ArrayList<Pair<String, Pair<String, String>>>>(9)
                 for (key in obj.keys()) {
                     val arr = obj.getJSONArray(key)
                     val list = ArrayList<String>(arr.length())
@@ -251,10 +275,22 @@ class PinyinEngine(
                     m[key] = list
                     if (key.isNotEmpty()) {
                         buckets.getOrPut(key[0]) { ArrayList() }.add(key to list)
+                        val t9 = pinyinToT9(key)
+                        val t9List = t9Map.getOrPut(t9) { ArrayList() }
+                        val firstDigitBucket = t9Buckets.getOrPut(t9[0]) { ArrayList() }
+                        for (w in list) {
+                            val pair = key to w
+                            t9List.add(pair)
+                            if (firstDigitBucket.size < 12000) {
+                                firstDigitBucket.add(t9 to pair)
+                            }
+                        }
                     }
                 }
                 words = m
                 wordsByFirstChar = buckets
+                t9Words = t9Map
+                t9WordsByFirstDigit = t9Buckets
                 onWordsLoaded?.invoke()
             } catch (_: Throwable) {
                 // 词库加载失败时仍可使用单字表
@@ -591,4 +627,173 @@ class PinyinEngine(
     }
 
     fun isValidSyllable(s: String) = lookupSyllableChars(s.lowercase()) != null
+
+    // ==================== 九宫格（T9）拼音支持 ====================
+
+    fun charToT9Digit(c: Char): Char = when (c.lowercaseChar()) {
+        'a', 'b', 'c' -> '2'
+        'd', 'e', 'f' -> '3'
+        'g', 'h', 'i' -> '4'
+        'j', 'k', 'l' -> '5'
+        'm', 'n', 'o' -> '6'
+        'p', 'q', 'r', 's' -> '7'
+        't', 'u', 'v' -> '8'
+        'w', 'x', 'y', 'z' -> '9'
+        else -> '0'
+    }
+
+    fun pinyinToT9(py: String): String = buildString(py.length) {
+        for (c in py) append(charToT9Digit(c))
+    }
+
+    /** 返回与当前 T9 数字串开头匹配的合法音节列表（用于九宫格左侧拼音筛选栏）。 */
+    fun t9LeadingSyllables(digits: String, limit: Int = 6): List<String> {
+        if (digits.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        val maxLen = minOf(6, digits.length)
+        for (len in maxLen downTo 1) {
+            val syls = t9Syllables[digits.substring(0, len)] ?: continue
+            for (s in syls) {
+                out.add(s)
+                if (out.size >= limit) return out.toList()
+            }
+        }
+        return out.toList()
+    }
+
+    /** 九宫格候选查询（支持整句 DP + 分段选词 + 左侧音节锁定 + 个人词频）。 */
+    fun t9CandidatesWithSpan(
+        digits: String,
+        lockedPrefixPy: String = "",
+        limit: Int = 20
+    ): List<Candidate> {
+        if (digits.isEmpty()) return emptyList()
+        val n = digits.length
+        val lock = lockedPrefixPy.lowercase()
+
+        val result = ArrayList<Candidate>()
+        val seen = HashSet<String>()
+        fun addCand(text: String, consumed: Int) {
+            if (text.isNotEmpty() && seen.add(text)) {
+                result.add(Candidate(text, consumed))
+            }
+        }
+
+        // 1. 个人自学习高频词（按 T9 数字串匹配）
+        synchronized(userFreq) {
+            val matched = ArrayList<Pair<String, Int>>()
+            for ((py, map) in userFreq) {
+                if (py.length == n && pinyinToT9(py) == digits && (lock.isEmpty() || py.startsWith(lock))) {
+                    for ((w, cnt) in map) matched.add(w to cnt)
+                }
+            }
+            matched.sortedByDescending { it.second }.forEach { addCand(it.first, n) }
+        }
+
+        // 2. 精确 T9 词库命中
+        val exactPairs = t9Words[digits].orEmpty()
+            .filter { lock.isEmpty() || it.first.startsWith(lock) }
+        for ((_, w) in exactPairs) addCand(w, n)
+
+        // 3. 整句 T9 动态规划
+        val bestSentence = buildBestT9Sentence(digits, lock)
+        if (bestSentence != null) addCand(bestSentence, n)
+
+        // 4. 单音节 T9 命中
+        val directSyls = t9Syllables[digits].orEmpty()
+            .filter { lock.isEmpty() || it.startsWith(lock) }
+        if (directSyls.isNotEmpty()) {
+            // 先给每个匹配音节的前 4 个高频字，再补充其余字
+            for (syl in directSyls) {
+                dict[syl]?.take(4)?.forEach { addCand(it.toString(), n) }
+            }
+            for (syl in directSyls) {
+                dict[syl]?.drop(4)?.forEach { addCand(it.toString(), n) }
+            }
+        }
+
+        // 5. 分段选词：前缀 T9 整词 + 首音节单字
+        if (n >= 2) {
+            for (len in n - 1 downTo 2) {
+                if (result.size >= limit) break
+                val sub = digits.substring(0, len)
+                val subPairs = t9Words[sub].orEmpty()
+                    .filter { lock.isEmpty() || it.first.startsWith(lock) }
+                for ((_, w) in subPairs.take(2)) addCand(w, len)
+            }
+            if (lock.isNotEmpty() && lock.length <= n) {
+                dict[lock]?.take(8)?.forEach { addCand(it.toString(), lock.length) }
+            } else {
+                for (len in minOf(6, n - 1) downTo 1) {
+                    val syls = t9Syllables[digits.substring(0, len)] ?: continue
+                    for (syl in syls.take(3)) {
+                        dict[syl]?.take(4)?.forEach { addCand(it.toString(), len) }
+                    }
+                    break
+                }
+            }
+        }
+
+        // 6. T9 前缀补全词（如输 9663 联想「我们」）
+        if (result.size < limit && n in 2..8) {
+            val bucket = t9WordsByFirstDigit[digits[0]]
+            if (bucket != null) {
+                bucket.asSequence()
+                    .filter { (t9Key, pair) ->
+                        t9Key.length > n && t9Key.startsWith(digits) &&
+                            (lock.isEmpty() || pair.first.startsWith(lock))
+                    }
+                    .map { it.second.second }
+                    .take(6)
+                    .forEach { addCand(it, n) }
+            }
+        }
+
+        return result.take(limit)
+    }
+
+    private fun buildBestT9Sentence(digits: String, lock: String): String? {
+        val n = digits.length
+        if (n <= 1) return null
+        val dpScore = IntArray(n + 1) { Int.MIN_VALUE / 4 }
+        val dpText = arrayOfNulls<String>(n + 1)
+        dpScore[0] = 0
+        dpText[0] = ""
+
+        for (i in 0 until n) {
+            if (dpText[i] == null) continue
+            val baseScore = dpScore[i]
+            val baseText = dpText[i]!!
+
+            // 1. 尝试词库整词
+            val maxWordLen = minOf(12, n - i)
+            for (len in 2..maxWordLen) {
+                val sub = digits.substring(i, i + len)
+                val pair = t9Words[sub]?.firstOrNull {
+                    i > 0 || lock.isEmpty() || it.first.startsWith(lock)
+                } ?: continue
+                val candScore = baseScore + len * 12 + 20
+                if (candScore > dpScore[i + len]) {
+                    dpScore[i + len] = candScore
+                    dpText[i + len] = baseText + pair.second
+                }
+            }
+
+            // 2. 尝试单音节首字
+            val maxSylLen = minOf(6, n - i)
+            for (len in 1..maxSylLen) {
+                val sub = digits.substring(i, i + len)
+                val syl = t9Syllables[sub]?.firstOrNull {
+                    i > 0 || lock.isEmpty() || it.startsWith(lock)
+                } ?: continue
+                val ch = dict[syl]?.firstOrNull() ?: continue
+                val candScore = baseScore + len * 8
+                if (candScore > dpScore[i + len]) {
+                    dpScore[i + len] = candScore
+                    dpText[i + len] = baseText + ch
+                }
+            }
+        }
+        return dpText[n]
+    }
 }
