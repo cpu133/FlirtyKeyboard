@@ -45,6 +45,9 @@ class KeyboardService : InputMethodService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val composing = StringBuilder()
+    private val selectedPrefix = StringBuilder()
+    private val sessionPinyin = StringBuilder()
+    private var lastCommitted = ""
     private var panelMode = PanelMode.KEYBOARD
     private var lastContext = ""
     private var englishMode = false
@@ -423,13 +426,31 @@ class KeyboardService : InputMethodService() {
         backspaceRunnable = null
     }
 
+    private fun hasComposing(): Boolean = composing.isNotEmpty() || selectedPrefix.isNotEmpty()
+
     private fun performBackspace() {
-        if (composing.isNotEmpty()) {
-            composing.deleteCharAt(composing.length - 1)
-            syncComposingToEditor()
-            updateCandidates()
-        } else {
-            sendKeyDownUp(KeyEvent.KEYCODE_DEL)
+        when {
+            composing.isNotEmpty() -> {
+                composing.deleteCharAt(composing.length - 1)
+                if (sessionPinyin.isNotEmpty()) {
+                    sessionPinyin.deleteCharAt(sessionPinyin.length - 1)
+                }
+                syncComposingToEditor()
+                updateCandidates()
+            }
+            selectedPrefix.isNotEmpty() -> {
+                selectedPrefix.deleteCharAt(selectedPrefix.length - 1)
+                if (selectedPrefix.isEmpty()) sessionPinyin.clear()
+                syncComposingToEditor()
+                updateCandidates()
+            }
+            else -> {
+                if (lastCommitted.isNotEmpty()) {
+                    lastCommitted = ""
+                    updateCandidates()
+                }
+                sendKeyDownUp(KeyEvent.KEYCODE_DEL)
+            }
         }
     }
 
@@ -440,9 +461,13 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun handleEnter() {
-        if (composing.isNotEmpty()) {
+        if (hasComposing()) {
             commitPinyin()
             return
+        }
+        if (lastCommitted.isNotEmpty()) {
+            lastCommitted = ""
+            updateCandidates()
         }
         val ic = currentInputConnection ?: return
         val editorInfo = currentInputEditorInfo
@@ -771,7 +796,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun updateTopBarButtons() {
-        val showToolIcons = composing.isEmpty()
+        val showToolIcons = !hasComposing()
         flirtTopBtn?.apply {
             text = if (panelMode == PanelMode.FLIRT) "✕" else "撩"
             background = if (panelMode == PanelMode.FLIRT) {
@@ -1112,7 +1137,7 @@ class KeyboardService : InputMethodService() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (composing.isEmpty()) {
+                    if (!hasComposing()) {
                         if (!draggingCursor && abs(event.rawX - downRawX) >= triggerSlop) {
                             draggingCursor = true
                             lastCursorX = event.rawX
@@ -1452,25 +1477,31 @@ class KeyboardService : InputMethodService() {
                 switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
             }
             "空格" -> {
-                if (composing.isNotEmpty()) commitPinyin()
-                else currentInputConnection?.commitText(" ", 1)
+                if (hasComposing()) commitPinyin()
+                else {
+                    lastCommitted = ""
+                    currentInputConnection?.commitText(" ", 1)
+                    updateCandidates()
+                }
             }
             else -> {
                 if (label.isEmpty()) return
                 val ch = label[0]
                 val isAsciiLetter = label.length == 1 && (ch in 'a'..'z' || ch in 'A'..'Z')
                 if (shiftState != ShiftState.OFF && isAsciiLetter) {
-                    if (composing.isNotEmpty()) commitPinyin()
-                    currentInputConnection?.commitText(label.uppercase(), 1)
+                    if (hasComposing()) commitPinyin()
+                    commitTextAndClear(label.uppercase(), trackPrediction = false)
                     if (shiftState == ShiftState.ONCE) {
                         shiftState = ShiftState.OFF
                         buildKeyboard()
                     }
                 } else if (englishMode || !isAsciiLetter) {
-                    if (composing.isNotEmpty()) commitPinyin()
-                    currentInputConnection?.commitText(label, 1)
+                    if (hasComposing()) commitPinyin()
+                    commitTextAndClear(label, trackPrediction = false)
                 } else {
-                    composing.append(ch.lowercaseChar())
+                    val lower = ch.lowercaseChar()
+                    composing.append(lower)
+                    sessionPinyin.append(lower)
                     syncComposingToEditor()
                     updateCandidates()
                 }
@@ -1479,30 +1510,64 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun syncComposingToEditor() {
-        if (composing.isNotEmpty()) {
-            currentInputConnection?.setComposingText(composing.toString(), 1)
+        if (hasComposing()) {
+            currentInputConnection?.setComposingText(
+                selectedPrefix.toString() + composing.toString(),
+                1
+            )
         } else {
             currentInputConnection?.finishComposingText()
         }
     }
 
-    private fun commitTextAndClear(text: String) {
+    private fun commitTextAndClear(text: String, trackPrediction: Boolean = false) {
         currentInputConnection?.commitText(text, 1)
+        selectedPrefix.clear()
         composing.clear()
+        sessionPinyin.clear()
+        lastCommitted = if (trackPrediction) text else ""
         updateCandidates()
     }
 
+    private fun selectCandidate(cand: Candidate) {
+        val curPy = composing.toString()
+        val consumed = cand.consumed.coerceIn(1, curPy.length.coerceAtLeast(1))
+        if (consumed >= curPy.length) {
+            val finalText = selectedPrefix.toString() + cand.text
+            val fullPy = sessionPinyin.toString().ifEmpty { curPy }
+            engine.recordSelection(fullPy, finalText, lastCommitted)
+            commitTextAndClear(finalText, trackPrediction = true)
+        } else {
+            val consumedPy = curPy.substring(0, consumed)
+            engine.recordSelection(consumedPy, cand.text)
+            selectedPrefix.append(cand.text)
+            composing.delete(0, consumed)
+            syncComposingToEditor()
+            updateCandidates()
+        }
+    }
+
     private fun commitPinyin() {
-        val cands = engine.candidates(composing.toString())
-        val text = cands.firstOrNull() ?: composing.toString()
-        commitTextAndClear(text)
+        if (!hasComposing()) return
+        if (composing.isEmpty()) {
+            val finalText = selectedPrefix.toString()
+            val fullPy = sessionPinyin.toString()
+            if (fullPy.isNotEmpty()) engine.recordSelection(fullPy, finalText, lastCommitted)
+            commitTextAndClear(finalText, trackPrediction = true)
+            return
+        }
+        val best = engine.candidatesWithSpan(composing.toString()).firstOrNull()
+        val finalText = selectedPrefix.toString() + (best?.text ?: composing.toString())
+        val fullPy = sessionPinyin.toString().ifEmpty { composing.toString() }
+        engine.recordSelection(fullPy, finalText, lastCommitted)
+        commitTextAndClear(finalText, trackPrediction = true)
     }
 
     private fun updateCandidates() {
         if (!::candidateBar.isInitialized) return
         updateTopBarButtons()
         candidateBar.removeAllViews()
-        if (composing.isEmpty()) {
+        if (!hasComposing()) {
             val hintText = when (panelMode) {
                 PanelMode.FLIRT -> "💘 聊骚模式：点下方弹药，或点 ✕ 返回"
                 PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
@@ -1518,21 +1583,54 @@ class KeyboardService : InputMethodService() {
                     setPadding(dp(8), 0, dp(8), 0)
                 }
                 candidateBar.addView(hint, LinearLayout.LayoutParams(-2, -1))
+                return
             }
+
+            // 键盘空闲态：提供「模糊音」快捷开关 + 选词后下一词联想
+            val fuzzyOn = engine.fuzzyPinyin
+            candidateBar.addView(
+                candButton(
+                    label = if (fuzzyOn) "模糊:开" else "模糊:关",
+                    textColor = if (fuzzyOn) 0xFFFFD700.toInt() else 0xFF8E8EA8.toInt()
+                ) {
+                    engine.fuzzyPinyin = !engine.fuzzyPinyin
+                    Toast.makeText(
+                        this,
+                        if (engine.fuzzyPinyin) "模糊音已开启 (zh/z, sh/s, n/l, in/ing...)" else "模糊音已关闭",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    updateCandidates()
+                }.apply { textSize = 12f }
+            )
+
+            if (lastCommitted.isNotEmpty()) {
+                val preds = engine.nextWordPredictions(lastCommitted)
+                for (p in preds) {
+                    candidateBar.addView(
+                        candButton(p, textColor = 0xFFEFEFEF.toInt()) {
+                            engine.recordSelection("", p, lastCommitted)
+                            commitTextAndClear(p, trackPrediction = true)
+                        }
+                    )
+                }
+            }
+            candidateScroll.post { candidateScroll.scrollTo(0, 0) }
             return
         }
 
-        val raw = composing.toString()
-        // 拼音原文预览（点击可直接上屏英文拼音）
+        val rawDisplay = selectedPrefix.toString() + composing.toString()
+        // 组合原文预览（点击可直接上屏当前组合原文）
         candidateBar.addView(
-            candButton(raw, textColor = 0xFF7DD3FC.toInt()) {
-                commitTextAndClear(raw)
+            candButton(rawDisplay, textColor = 0xFF7DD3FC.toInt()) {
+                commitTextAndClear(rawDisplay, trackPrediction = false)
             }
         )
 
-        val cands = engine.candidates(raw)
-        for (c in cands) {
-            candidateBar.addView(candButton(c) { commitTextAndClear(c) })
+        if (composing.isNotEmpty()) {
+            val cands = engine.candidatesWithSpan(composing.toString())
+            for (c in cands) {
+                candidateBar.addView(candButton(c.text) { selectCandidate(c) })
+            }
         }
         candidateScroll.post { candidateScroll.scrollTo(0, 0) }
     }
@@ -1564,6 +1662,9 @@ class KeyboardService : InputMethodService() {
         cancelLongPress()
         dismissKeyPopup()
         composing.clear()
+        selectedPrefix.clear()
+        sessionPinyin.clear()
+        lastCommitted = ""
         lastContext = ""
         if (panelMode != PanelMode.KEYBOARD && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
@@ -1579,6 +1680,9 @@ class KeyboardService : InputMethodService() {
         cancelLongPress()
         dismissKeyPopup()
         composing.clear()
+        selectedPrefix.clear()
+        sessionPinyin.clear()
+        lastCommitted = ""
         updateCandidates()
     }
 
