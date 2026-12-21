@@ -6,6 +6,7 @@ import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.os.Environment
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -131,9 +132,12 @@ class KeyboardService : InputMethodService() {
      * model=your-model
      */
     private fun aiConf(): AiConf? {
+        val sd = Environment.getExternalStorageDirectory()
         val candidates = listOfNotNull(
             File(filesDir, "flirt_ai.conf"),
-            getExternalFilesDir(null)?.let { File(it, "flirt_ai.conf") }
+            getExternalFilesDir(null)?.let { File(it, "flirt_ai.conf") },
+            File(sd, "Download/DSH-Go/flirt_ai.conf"),
+            File(sd, "Download/flirt_ai.conf")
         )
         val file = candidates.firstOrNull { it.exists() && it.canRead() } ?: return null
         return try {
@@ -560,6 +564,14 @@ class KeyboardService : InputMethodService() {
             col.addView(sectionLabel("💘 $name"))
             for (s in phrases.shuffled()) col.addView(phraseButton(s))
         }
+        // 底部版本号
+        col.addView(TextView(this).apply {
+            text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            setTextColor(0xFF8A8AA0.toInt())
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(2))
+        })
         return col
     }
 

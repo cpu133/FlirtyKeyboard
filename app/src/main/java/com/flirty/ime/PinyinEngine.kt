@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /**
  * 拼音引擎：资产文件 pinyin_dict.json 为 {音节: "按频率排序的候选字"}，
- * words.json 为按词频排序的 {全拼: [词条...]}。
+ * words.json 为按词频排序的词表。
  * 单字表体积小同步加载；词库异步加载并按首字母分桶，避免阻塞主线程与全表扫描。
  */
 class PinyinEngine(context: Context) {
