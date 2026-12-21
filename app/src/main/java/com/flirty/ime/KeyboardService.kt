@@ -1,6 +1,7 @@
 package com.flirty.ime
 
 import android.annotation.SuppressLint
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
@@ -8,13 +9,16 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Environment
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -23,6 +27,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.abs
 
 /** 撩撩输入法：拼音键盘 + 聊骚模式。 */
 class KeyboardService : InputMethodService() {
@@ -43,6 +48,22 @@ class KeyboardService : InputMethodService() {
     private var capsMode = false
 
     private var backspaceRunnable: Runnable? = null
+    private var flirtTopBtn: Button? = null
+    private var longPressRunnable: Runnable? = null
+    private var keyPopup: PopupWindow? = null
+    private var popupRowView: LinearLayout? = null
+    private var popupItemViews: List<TextView> = emptyList()
+    private var popupOptions: List<String> = emptyList()
+    private var popupSelectedIndex: Int = 0
+
+    private val keyHints: Map<Char, String> = mapOf(
+        'q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5",
+        'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0",
+        'a' to "~", 's' to "!", 'd' to "@", 'f' to "#", 'g' to "%",
+        'h' to "“", 'j' to "”", 'k' to "*", 'l' to "?",
+        'z' to "(", 'x' to ")", 'c' to "-", 'v' to "_", 'b' to ":",
+        'n' to ";", 'm' to "/"
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -73,6 +94,28 @@ class KeyboardService : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+
+        val flirtBtn = Button(this).apply {
+            text = "撩"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(0xFFFF6B9A.toInt())
+            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setPadding(0, 0, 0, 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(34)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            setOnClickListener { onKey("撩") }
+        }
+        flirtTopBtn = flirtBtn
+        topRow.addView(flirtBtn)
+
         val csParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         topRow.addView(candidateScroll, csParams)
 
@@ -262,7 +305,7 @@ class KeyboardService : InputMethodService() {
         }
         val p = LinearLayout.LayoutParams(
             if (w > 0) dp(w) else 0,
-            dp(44)
+            dp(46)
         ).apply {
             weight = if (w > 0) 0f else 1f
             setMargins(dp(2), dp(3), dp(2), dp(3))
@@ -355,75 +398,388 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    private fun cancelLongPress() {
+        longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        longPressRunnable = null
+    }
+
+    private fun dismissKeyPopup() {
+        try {
+            keyPopup?.dismiss()
+        } catch (_: Throwable) {
+        }
+        keyPopup = null
+        popupRowView = null
+        popupItemViews = emptyList()
+        popupOptions = emptyList()
+        popupSelectedIndex = 0
+    }
+
+    private fun highlightPopupItem(index: Int) {
+        if (popupItemViews.isEmpty()) return
+        val clamped = index.coerceIn(0, popupItemViews.lastIndex)
+        popupSelectedIndex = clamped
+        val radius = dp(6).toFloat()
+        for ((i, tv) in popupItemViews.withIndex()) {
+            if (i == clamped) {
+                tv.background = GradientDrawable().apply {
+                    setColor(0xFF5B5B94.toInt())
+                    cornerRadius = radius
+                }
+                tv.setTextColor(0xFFFFFFFF.toInt())
+            } else {
+                tv.background = null
+                tv.setTextColor(0xFFD0D0E4.toInt())
+            }
+        }
+    }
+
+    private fun showKeyPopup(anchor: View, options: List<String>) {
+        if (options.isEmpty() || !::rootView.isInitialized) return
+        dismissKeyPopup()
+
+        val itemW = dp(42)
+        val itemH = dp(40)
+        val pad = dp(4)
+        val popupW = itemW * options.size + pad * 2
+        val popupH = itemH + pad * 2
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                setColor(0xFF282842.toInt())
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), 0xFF4C4C78.toInt())
+            }
+        }
+
+        val views = ArrayList<TextView>(options.size)
+        for (opt in options) {
+            val tv = TextView(this).apply {
+                text = opt
+                textSize = 18f
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(itemW, itemH)
+            }
+            views.add(tv)
+            row.addView(tv)
+        }
+
+        val popup = PopupWindow(row, popupW, popupH, false).apply {
+            isTouchable = false
+            isFocusable = false
+            setBackgroundDrawable(ColorDrawable(0))
+            elevation = dp(8).toFloat()
+        }
+
+        val anchorLoc = IntArray(2)
+        val rootLoc = IntArray(2)
+        anchor.getLocationInWindow(anchorLoc)
+        rootView.getLocationInWindow(rootLoc)
+
+        val minX = rootLoc[0] + dp(4)
+        val maxX = (rootLoc[0] + rootView.width - popupW - dp(4)).coerceAtLeast(minX)
+        val x = (anchorLoc[0] + anchor.width / 2 - popupW / 2).coerceIn(minX, maxX)
+        val y = (anchorLoc[1] - popupH - dp(6)).coerceAtLeast(0)
+
+        keyPopup = popup
+        popupRowView = row
+        popupItemViews = views
+        popupOptions = options
+        highlightPopupItem(0)
+
+        try {
+            popup.showAtLocation(rootView, Gravity.TOP or Gravity.START, x, y)
+        } catch (_: Throwable) {
+            dismissKeyPopup()
+        }
+    }
+
+    private fun updatePopupSelection(rawX: Float) {
+        val row = popupRowView ?: return
+        if (popupOptions.isEmpty() || row.width <= 0) return
+        val rowLoc = IntArray(2)
+        row.getLocationOnScreen(rowLoc)
+        val idx = (((rawX - rowLoc[0]) / row.width) * popupOptions.size)
+            .toInt()
+            .coerceIn(0, popupOptions.lastIndex)
+        if (idx != popupSelectedIndex) {
+            highlightPopupItem(idx)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun letterKeyView(lowerCh: Char): View {
+        val displayLetter = if (capsMode) lowerCh.uppercase() else lowerCh.toString()
+        val hint = keyHints[lowerCh].orEmpty()
+
+        val container = FrameLayout(this).apply {
+            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        }
+
+        if (hint.isNotEmpty()) {
+            container.addView(
+                TextView(this).apply {
+                    text = hint
+                    textSize = 9.5f
+                    setTextColor(0xFF8E8EA8.toInt())
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    includeFontPadding = false
+                    setPadding(0, dp(2), 0, 0)
+                },
+                FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            )
+        }
+
+        container.addView(
+            TextView(this).apply {
+                text = displayLetter
+                textSize = 18f
+                setTextColor(0xFFEFEFEF.toInt())
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                includeFontPadding = false
+                setPadding(0, 0, 0, dp(5))
+            },
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        )
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var popupShown = false
+
+        container.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    popupShown = false
+                    cancelLongPress()
+                    val r = Runnable {
+                        popupShown = true
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        val opts = buildList {
+                            if (hint.isNotEmpty()) add(hint)
+                            add(lowerCh.uppercase())
+                            add(lowerCh.toString())
+                        }
+                        showKeyPopup(v, opts)
+                    }
+                    longPressRunnable = r
+                    mainHandler.postDelayed(r, 320L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (popupShown) {
+                        updatePopupSelection(event.rawX)
+                    } else if (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28)) {
+                        cancelLongPress()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.isPressed = false
+                    cancelLongPress()
+                    if (popupShown) {
+                        val chosen = popupOptions.getOrNull(popupSelectedIndex)
+                        dismissKeyPopup()
+                        if (chosen != null) {
+                            try {
+                                if (composing.isNotEmpty()) commitPinyin()
+                                currentInputConnection?.commitText(chosen, 1)
+                            } catch (e: Throwable) {
+                                logError("longpress:$chosen", e)
+                            }
+                        }
+                    } else {
+                        try {
+                            onKey(displayLetter)
+                        } catch (e: Throwable) {
+                            logError("key:$displayLetter", e)
+                            Toast.makeText(
+                                this@KeyboardService,
+                                "出错: ${e.message ?: e}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    cancelLongPress()
+                    dismissKeyPopup()
+                    true
+                }
+                else -> false
+            }
+        }
+
+        return container
+    }
+
+    private fun updateFlirtTopButton() {
+        flirtTopBtn?.apply {
+            text = if (flirtMode) "✕" else "撩"
+            background = if (flirtMode) {
+                makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+            } else {
+                makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun punctKeyView(primary: String, alt: String, w: Int = 36): View {
+        val btn = TextView(this).apply {
+            text = primary
+            textSize = 18f
+            setTextColor(0xFFEFEFEF.toInt())
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            layoutParams = LinearLayout.LayoutParams(dp(w), dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        }
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var popupShown = false
+
+        btn.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    popupShown = false
+                    cancelLongPress()
+                    val r = Runnable {
+                        popupShown = true
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        showKeyPopup(v, listOf(alt, primary))
+                    }
+                    longPressRunnable = r
+                    mainHandler.postDelayed(r, 320L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (popupShown) {
+                        updatePopupSelection(event.rawX)
+                    } else if (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28)) {
+                        cancelLongPress()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.isPressed = false
+                    cancelLongPress()
+                    if (popupShown) {
+                        val chosen = popupOptions.getOrNull(popupSelectedIndex)
+                        dismissKeyPopup()
+                        if (chosen != null) {
+                            if (composing.isNotEmpty()) commitPinyin()
+                            currentInputConnection?.commitText(chosen, 1)
+                        }
+                    } else {
+                        if (composing.isNotEmpty()) commitPinyin()
+                        currentInputConnection?.commitText(primary, 1)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    cancelLongPress()
+                    dismissKeyPopup()
+                    true
+                }
+                else -> false
+            }
+        }
+        return btn
+    }
+
     private fun buildKeyboard() {
         stopBackspaceRepeat()
+        cancelLongPress()
+        dismissKeyPopup()
         keysArea.removeAllViews()
 
-        // 统一 3 行主键盘布局，每行不超过 10 个键，彻底避免挤压和裁切
-        val rows: List<List<String>> = when {
-            numberMode -> listOf(
-                "1234567890".map { it.toString() },
-                "-/:;()@#_".map { it.toString() },
-                ".,!?\\*+".map { it.toString() }
-            )
-            symbolMode -> listOf(
-                "，。、？！：；《》～".map { it.toString() },
-                "（）—…·‘’“”'".map { it.toString() },
-                ".,!?\"$&*".map { it.toString() }
-            )
-            else -> listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").map { row ->
-                row.map { ch -> if (capsMode) ch.uppercase() else ch.toString() }
+        if (!numberMode && !symbolMode) {
+            val letterRows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+            for ((ri, row) in letterRows.withIndex()) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                if (ri == letterRows.size - 1) {
+                    val sh = keyButton(
+                        label = "⇧",
+                        w = 46,
+                        isFunc = true,
+                        active = capsMode,
+                        textSp = 17f,
+                        textColor = if (capsMode) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
+                    ).apply {
+                        setOnClickListener {
+                            if (composing.isNotEmpty()) commitPinyin()
+                            capsMode = !capsMode
+                            buildKeyboard()
+                        }
+                    }
+                    r.addView(sh)
+                }
+                for (ch in row) {
+                    r.addView(letterKeyView(ch))
+                }
+                if (ri == letterRows.size - 1) {
+                    r.addView(backspaceButton())
+                }
+                keysArea.addView(r, LinearLayout.LayoutParams(-1, -2))
+            }
+        } else {
+            // 数字/符号统一 3 行主键盘布局，每行不超过 10 个键，避免挤压和裁切
+            val rows: List<List<String>> = if (numberMode) {
+                listOf(
+                    "1234567890".map { it.toString() },
+                    "-/:;()@#_".map { it.toString() },
+                    ".,!?\\*+".map { it.toString() }
+                )
+            } else {
+                listOf(
+                    "，。、？！：；《》～".map { it.toString() },
+                    "（）—…·‘’“”'".map { it.toString() },
+                    ".,!?\"$&*".map { it.toString() }
+                )
+            }
+
+            for ((ri, row) in rows.withIndex()) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                for (label in row) {
+                    r.addView(keyButton(label))
+                }
+                if (ri == rows.size - 1) {
+                    r.addView(backspaceButton())
+                }
+                keysArea.addView(r, LinearLayout.LayoutParams(-1, -2))
             }
         }
 
-        for ((ri, row) in rows.withIndex()) {
-            val r = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            for (label in row) {
-                r.addView(keyButton(label))
-            }
-            if (ri == rows.size - 1) {
-                r.addView(backspaceButton())
-            }
-            keysArea.addView(r, LinearLayout.LayoutParams(-1, -2))
-        }
-
-        // 底排功能键
+        // 底排功能键：符 | 123 | , | 空格 | . | 中/EN | ⏎
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-
-        val sh = keyButton(
-            label = "⇧",
-            w = 42,
-            isFunc = true,
-            active = capsMode,
-            textSp = 16f,
-            textColor = if (capsMode) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
-        ).apply {
-            setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
-                capsMode = !capsMode
-                if (symbolMode || numberMode) {
-                    symbolMode = false
-                    numberMode = false
-                }
-                buildKeyboard()
-            }
-        }
-        bottom.addView(sh)
-
-        val fb = keyButton(
-            label = "撩",
-            w = 42,
-            isFunc = true,
-            textSp = 15f,
-            textColor = 0xFFFF6B9A.toInt()
-        )
-        bottom.addView(fb)
 
         val sb = keyButton(
             label = "符",
@@ -444,7 +800,7 @@ class KeyboardService : InputMethodService() {
 
         val nb = keyButton(
             label = "123",
-            w = 46,
+            w = 44,
             isFunc = true,
             active = numberMode,
             textSp = 13f,
@@ -459,7 +815,15 @@ class KeyboardService : InputMethodService() {
         }
         bottom.addView(nb)
 
+        val commaPrimary = if (englishMode) "," else "，"
+        val commaAlt = if (englishMode) "，" else ","
+        bottom.addView(punctKeyView(commaPrimary, commaAlt, w = 36))
+
         bottom.addView(keyButton("空格", w = 0, isFunc = false, textSp = 14f))
+
+        val periodPrimary = if (englishMode) "." else "。"
+        val periodAlt = if (englishMode) "。" else "."
+        bottom.addView(punctKeyView(periodPrimary, periodAlt, w = 36))
 
         val lb = keyButton(
             label = if (englishMode) "EN" else "中",
@@ -617,6 +981,7 @@ class KeyboardService : InputMethodService() {
                 } else {
                     buildKeyboard()
                 }
+                updateFlirtTopButton()
                 updateCandidates()
             }
             "空格" -> {
@@ -718,24 +1083,31 @@ class KeyboardService : InputMethodService() {
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         stopBackspaceRepeat()
+        cancelLongPress()
+        dismissKeyPopup()
         composing.clear()
         lastContext = ""
         if (flirtMode && ::keysArea.isInitialized) {
             flirtMode = false
             buildKeyboard()
         }
+        updateFlirtTopButton()
         updateCandidates()
     }
 
     override fun onFinishInput() {
         super.onFinishInput()
         stopBackspaceRepeat()
+        cancelLongPress()
+        dismissKeyPopup()
         composing.clear()
         updateCandidates()
     }
 
     override fun onDestroy() {
         stopBackspaceRepeat()
+        cancelLongPress()
+        dismissKeyPopup()
         super.onDestroy()
     }
 }
