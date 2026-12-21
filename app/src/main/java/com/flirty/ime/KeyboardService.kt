@@ -1,6 +1,7 @@
 package com.flirty.ime
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -8,6 +9,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
 import android.os.Environment
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -39,10 +41,11 @@ class KeyboardService : InputMethodService() {
     private lateinit var keysArea: LinearLayout
 
     private enum class ShiftState { OFF, ONCE, LOCKED }
+    private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val composing = StringBuilder()
-    private var flirtMode = false
+    private var panelMode = PanelMode.KEYBOARD
     private var lastContext = ""
     private var englishMode = false
     private var numberMode = false
@@ -51,8 +54,13 @@ class KeyboardService : InputMethodService() {
     private var lastShiftTapTime = 0L
     private var aiBusy = false
 
+    private val clipboardHistory = ArrayDeque<String>()
+    private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
+
     private var backspaceRunnable: Runnable? = null
     private var flirtTopBtn: Button? = null
+    private var emojiTopBtn: Button? = null
+    private var clipTopBtn: Button? = null
     private var longPressRunnable: Runnable? = null
     private var keyPopup: PopupWindow? = null
     private var popupRowView: LinearLayout? = null
@@ -75,6 +83,60 @@ class KeyboardService : InputMethodService() {
             mainHandler.post {
                 if (composing.isNotEmpty()) updateCandidates()
             }
+        }
+        try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                captureCurrentClipboard()
+            }
+            cm.addPrimaryClipChangedListener(listener)
+            clipListener = listener
+            captureCurrentClipboard()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun recordClipboardText(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        clipboardHistory.remove(cleaned)
+        clipboardHistory.addFirst(cleaned)
+        while (clipboardHistory.size > 20) {
+            clipboardHistory.removeLast()
+        }
+    }
+
+    private fun captureCurrentClipboard(): String {
+        val text = readClipboard()
+        if (text.isNotBlank()) recordClipboardText(text)
+        return text
+    }
+
+    private fun topBarButton(
+        label: String,
+        w: Int,
+        textSp: Float = 15f,
+        textColor: Int = 0xFFEFEFEF.toInt(),
+        onClick: () -> Unit
+    ): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = textSp
+        setTextColor(textColor)
+        background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+        setPadding(0, 0, 0, 0)
+        minWidth = 0
+        minimumWidth = 0
+        minHeight = 0
+        minimumHeight = 0
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        layoutParams = LinearLayout.LayoutParams(dp(w), dp(34)).apply {
+            setMargins(dp(2), 0, dp(2), 0)
+        }
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onClick()
         }
     }
 
@@ -103,26 +165,23 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val flirtBtn = Button(this).apply {
-            text = "撩"
-            isAllCaps = false
-            textSize = 15f
-            setTextColor(0xFFFF6B9A.toInt())
-            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
-            setPadding(0, 0, 0, 0)
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(34)).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            }
-            setOnClickListener { onKey("撩") }
+        val flirtBtn = topBarButton("撩", w = 38, textSp = 15f, textColor = 0xFFFF6B9A.toInt()) {
+            switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
         }
         flirtTopBtn = flirtBtn
         topRow.addView(flirtBtn)
+
+        val emojiBtn = topBarButton("😊", w = 36, textSp = 15f) {
+            switchPanel(if (panelMode == PanelMode.EMOJI) PanelMode.KEYBOARD else PanelMode.EMOJI)
+        }
+        emojiTopBtn = emojiBtn
+        topRow.addView(emojiBtn)
+
+        val clipBtn = topBarButton("📋", w = 36, textSp = 14f) {
+            switchPanel(if (panelMode == PanelMode.CLIPBOARD) PanelMode.KEYBOARD else PanelMode.CLIPBOARD)
+        }
+        clipTopBtn = clipBtn
+        topRow.addView(clipBtn)
 
         val csParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         topRow.addView(candidateScroll, csParams)
@@ -320,6 +379,7 @@ class KeyboardService : InputMethodService() {
         }
         layoutParams = p
         setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             try {
                 onKey(label)
             } catch (e: Throwable) {
@@ -519,9 +579,54 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    private fun showPreviewBubble(anchor: View, label: String) {
+        if (label.isEmpty() || !::rootView.isInitialized) return
+        dismissKeyPopup()
+
+        val bubbleW = dp(48)
+        val bubbleH = dp(52)
+        val tv = TextView(this).apply {
+            text = label
+            textSize = 24f
+            setTextColor(0xFFFFFFFF.toInt())
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                setColor(0xFF3C3C60.toInt())
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), 0xFF5A5A8C.toInt())
+            }
+        }
+
+        val popup = PopupWindow(tv, bubbleW, bubbleH, false).apply {
+            isTouchable = false
+            isFocusable = false
+            setBackgroundDrawable(ColorDrawable(0))
+            elevation = dp(8).toFloat()
+        }
+
+        val anchorLoc = IntArray(2)
+        val rootLoc = IntArray(2)
+        anchor.getLocationInWindow(anchorLoc)
+        rootView.getLocationInWindow(rootLoc)
+
+        val minX = rootLoc[0] + dp(4)
+        val maxX = (rootLoc[0] + rootView.width - bubbleW - dp(4)).coerceAtLeast(minX)
+        val x = (anchorLoc[0] + anchor.width / 2 - bubbleW / 2).coerceIn(minX, maxX)
+        val y = (anchorLoc[1] - bubbleH - dp(6)).coerceAtLeast(0)
+
+        keyPopup = popup
+        try {
+            popup.showAtLocation(rootView, Gravity.TOP or Gravity.START, x, y)
+        } catch (_: Throwable) {
+            dismissKeyPopup()
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun attachLongPressTouch(
         view: View,
+        previewLabel: String,
         optionsProvider: () -> List<String>,
         onTap: () -> Unit,
         onLongPressChosen: (String) -> Unit
@@ -535,11 +640,13 @@ class KeyboardService : InputMethodService() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     downRawX = event.rawX
                     downRawY = event.rawY
                     popupShown = false
                     cancelled = false
                     cancelLongPress()
+                    showPreviewBubble(v, previewLabel)
                     val r = Runnable {
                         if (cancelled) return@Runnable
                         popupShown = true
@@ -557,6 +664,7 @@ class KeyboardService : InputMethodService() {
                         cancelled = true
                         v.isPressed = false
                         cancelLongPress()
+                        dismissKeyPopup()
                     }
                     true
                 }
@@ -567,8 +675,9 @@ class KeyboardService : InputMethodService() {
                         val chosen = popupOptions.getOrNull(popupSelectedIndex)
                         dismissKeyPopup()
                         if (chosen != null) onLongPressChosen(chosen)
-                    } else if (!cancelled) {
-                        onTap()
+                    } else {
+                        dismissKeyPopup()
+                        if (!cancelled) onTap()
                     }
                     true
                 }
@@ -624,6 +733,7 @@ class KeyboardService : InputMethodService() {
 
         attachLongPressTouch(
             view = container,
+            previewLabel = displayLetter,
             optionsProvider = {
                 buildList {
                     if (hint.isNotEmpty()) add(hint)
@@ -660,15 +770,287 @@ class KeyboardService : InputMethodService() {
         return container
     }
 
-    private fun updateFlirtTopButton() {
+    private fun updateTopBarButtons() {
+        val showToolIcons = composing.isEmpty()
         flirtTopBtn?.apply {
-            text = if (flirtMode) "✕" else "撩"
-            background = if (flirtMode) {
+            text = if (panelMode == PanelMode.FLIRT) "✕" else "撩"
+            background = if (panelMode == PanelMode.FLIRT) {
                 makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
             } else {
                 makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
             }
         }
+        emojiTopBtn?.apply {
+            visibility = if (showToolIcons) View.VISIBLE else View.GONE
+            background = if (panelMode == PanelMode.EMOJI) {
+                makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+            } else {
+                makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            }
+        }
+        clipTopBtn?.apply {
+            visibility = if (showToolIcons) View.VISIBLE else View.GONE
+            background = if (panelMode == PanelMode.CLIPBOARD) {
+                makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+            } else {
+                makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            }
+        }
+    }
+
+    private fun switchPanel(target: PanelMode) {
+        if (composing.isNotEmpty()) commitPinyin()
+        stopBackspaceRepeat()
+        cancelLongPress()
+        dismissKeyPopup()
+        val targetHeight = keysArea.height.takeIf { it >= dp(160) } ?: dp(216)
+        panelMode = target
+        when (target) {
+            PanelMode.KEYBOARD -> buildKeyboard()
+            PanelMode.FLIRT -> {
+                if (lastContext.isEmpty()) lastContext = captureCurrentClipboard()
+                else captureCurrentClipboard()
+                keysArea.removeAllViews()
+                keysArea.addView(
+                    ScrollView(this).apply {
+                        addView(buildFlirtPanel())
+                        layoutParams = LinearLayout.LayoutParams(-1, targetHeight)
+                    }
+                )
+            }
+            PanelMode.EMOJI -> {
+                keysArea.removeAllViews()
+                keysArea.addView(buildEmojiPanel(targetHeight))
+            }
+            PanelMode.CLIPBOARD -> {
+                captureCurrentClipboard()
+                keysArea.removeAllViews()
+                keysArea.addView(buildClipboardPanel(targetHeight))
+            }
+        }
+        updateTopBarButtons()
+        updateCandidates()
+    }
+
+    private fun buildEmojiPanel(panelHeight: Int): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, panelHeight)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+        val backBtn = Button(this).apply {
+            text = "✕ 返回键盘"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setPadding(0, 0, 0, 0)
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+            setOnClickListener { switchPanel(PanelMode.KEYBOARD) }
+        }
+        header.addView(backBtn)
+        val delBtn = backspaceButton().apply {
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(34))
+        }
+        header.addView(delBtn)
+        wrapper.addView(header)
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(6))
+        }
+        for ((catName, emojis) in EmojiBank.emojiCategories) {
+            col.addView(sectionLabel("✨ $catName"))
+            for (chunk in emojis.chunked(7)) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                for (emoji in chunk) {
+                    val cell = TextView(this).apply {
+                        text = emoji
+                        textSize = 22f
+                        gravity = Gravity.CENTER
+                        includeFontPadding = false
+                        background = makeKeyBg(0x00000000, 0xFF3A3A58.toInt())
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                        setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            currentInputConnection?.commitText(emoji, 1)
+                        }
+                    }
+                    row.addView(cell)
+                }
+                repeat(7 - chunk.size) {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, dp(40), 1f))
+                }
+                col.addView(row, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+        col.addView(sectionLabel("🎭 颜文字"))
+        for (chunk in EmojiBank.kaomoji.chunked(3)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for (kao in chunk) {
+                val cell = TextView(this).apply {
+                    text = kao
+                    textSize = 13f
+                    setTextColor(0xFFEFEFEF.toInt())
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    maxLines = 1
+                    background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        currentInputConnection?.commitText(kao, 1)
+                    }
+                }
+                row.addView(cell)
+            }
+            repeat(3 - chunk.size) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, dp(36), 1f))
+            }
+            col.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        val scroll = ScrollView(this).apply {
+            addView(col)
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        wrapper.addView(scroll)
+        return wrapper
+    }
+
+    private fun buildClipboardPanel(panelHeight: Int): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, panelHeight)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+        val backBtn = Button(this).apply {
+            text = "✕ 返回键盘"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setPadding(0, 0, 0, 0)
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+            setOnClickListener { switchPanel(PanelMode.KEYBOARD) }
+        }
+        header.addView(backBtn)
+
+        val clearBtn = Button(this).apply {
+            text = "清空"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(0xFFFF8A8A.toInt())
+            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setPadding(0, 0, 0, 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(34))
+            setOnClickListener {
+                clipboardHistory.clear()
+                switchPanel(PanelMode.CLIPBOARD)
+            }
+        }
+        header.addView(clearBtn)
+        wrapper.addView(header)
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(6))
+        }
+        if (clipboardHistory.isEmpty()) {
+            col.addView(TextView(this).apply {
+                text = "暂无剪贴板记录，复制文本后会自动出现在这里"
+                textSize = 14f
+                setTextColor(0xFF8E8EA8.toInt())
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(36), dp(12), dp(12))
+            })
+        } else {
+            for (item in clipboardHistory) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                        setMargins(0, dp(2), 0, dp(2))
+                    }
+                }
+                val textBtn = TextView(this).apply {
+                    text = item
+                    textSize = 14f
+                    setTextColor(0xFFEFEFEF.toInt())
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        setMargins(0, 0, dp(4), 0)
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        commitTextAndClear(item)
+                    }
+                }
+                row.addView(textBtn)
+
+                val askBtn = Button(this).apply {
+                    text = "撩"
+                    isAllCaps = false
+                    textSize = 13f
+                    setTextColor(0xFFFF6B9A.toInt())
+                    background = makeKeyBg(0xFF2D2542.toInt(), 0xFF453666.toInt())
+                    setPadding(0, 0, 0, 0)
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = 0
+                    minimumHeight = 0
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(36))
+                    setOnClickListener {
+                        lastContext = item
+                        switchPanel(PanelMode.FLIRT)
+                    }
+                }
+                row.addView(askBtn)
+                col.addView(row)
+            }
+        }
+
+        val scroll = ScrollView(this).apply {
+            addView(col)
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        wrapper.addView(scroll)
+        return wrapper
     }
 
     private fun punctKeyView(primary: String, alt: String, w: Int = 36): View {
@@ -686,6 +1068,7 @@ class KeyboardService : InputMethodService() {
 
         attachLongPressTouch(
             view = btn,
+            previewLabel = primary,
             optionsProvider = { listOf(alt, primary) },
             onTap = {
                 if (composing.isNotEmpty()) commitPinyin()
@@ -1066,26 +1449,7 @@ class KeyboardService : InputMethodService() {
     private fun onKey(label: String) {
         when (label) {
             "撩" -> {
-                if (composing.isNotEmpty()) commitPinyin()
-                stopBackspaceRepeat()
-                cancelLongPress()
-                dismissKeyPopup()
-                val targetHeight = keysArea.height.takeIf { it >= dp(160) } ?: dp(216)
-                flirtMode = !flirtMode
-                if (flirtMode) {
-                    lastContext = readClipboard()
-                    keysArea.removeAllViews()
-                    keysArea.addView(
-                        ScrollView(this).apply {
-                            addView(buildFlirtPanel())
-                            layoutParams = LinearLayout.LayoutParams(-1, targetHeight)
-                        }
-                    )
-                } else {
-                    buildKeyboard()
-                }
-                updateFlirtTopButton()
-                updateCandidates()
+                switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
             }
             "空格" -> {
                 if (composing.isNotEmpty()) commitPinyin()
@@ -1136,11 +1500,18 @@ class KeyboardService : InputMethodService() {
 
     private fun updateCandidates() {
         if (!::candidateBar.isInitialized) return
+        updateTopBarButtons()
         candidateBar.removeAllViews()
         if (composing.isEmpty()) {
-            if (flirtMode) {
+            val hintText = when (panelMode) {
+                PanelMode.FLIRT -> "💘 聊骚模式：点下方弹药，或点 ✕ 返回"
+                PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
+                PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「撩」回话"
+                PanelMode.KEYBOARD -> null
+            }
+            if (hintText != null) {
                 val hint = TextView(this).apply {
-                    text = "💘 聊骚模式已开：点下方弹药，或点 ✕ 返回打字"
+                    text = hintText
                     textSize = 13f
                     setTextColor(0xFF9A9AB0.toInt())
                     gravity = Gravity.CENTER_VERTICAL
@@ -1194,11 +1565,11 @@ class KeyboardService : InputMethodService() {
         dismissKeyPopup()
         composing.clear()
         lastContext = ""
-        if (flirtMode && ::keysArea.isInitialized) {
-            flirtMode = false
+        if (panelMode != PanelMode.KEYBOARD && ::keysArea.isInitialized) {
+            panelMode = PanelMode.KEYBOARD
             buildKeyboard()
         }
-        updateFlirtTopButton()
+        updateTopBarButtons()
         updateCandidates()
     }
 
@@ -1215,6 +1586,12 @@ class KeyboardService : InputMethodService() {
         stopBackspaceRepeat()
         cancelLongPress()
         dismissKeyPopup()
+        try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipListener?.let { cm.removePrimaryClipChangedListener(it) }
+            clipListener = null
+        } catch (_: Throwable) {
+        }
         super.onDestroy()
     }
 }

@@ -51,6 +51,130 @@ class PinyinEngine(
     @Volatile
     private var wordsByFirstChar: Map<Char, List<Pair<String, List<String>>>> = emptyMap()
 
+    /** 高频中英混输词表（小写键 -> 规范大小写展示）。 */
+    private val englishWords: Map<String, List<String>> = mapOf(
+        "ok" to listOf("OK", "ok"),
+        "okay" to listOf("okay"),
+        "app" to listOf("App", "APP"),
+        "wifi" to listOf("WiFi"),
+        "ai" to listOf("AI"),
+        "gpt" to listOf("GPT"),
+        "llm" to listOf("LLM"),
+        "api" to listOf("API"),
+        "sdk" to listOf("SDK"),
+        "ui" to listOf("UI"),
+        "ux" to listOf("UX"),
+        "id" to listOf("ID"),
+        "ip" to listOf("IP"),
+        "qq" to listOf("QQ"),
+        "vip" to listOf("VIP"),
+        "ppt" to listOf("PPT"),
+        "pdf" to listOf("PDF"),
+        "url" to listOf("URL"),
+        "ceo" to listOf("CEO"),
+        "cto" to listOf("CTO"),
+        "hr" to listOf("HR"),
+        "pr" to listOf("PR"),
+        "pm" to listOf("PM"),
+        "kfc" to listOf("KFC"),
+        "ktv" to listOf("KTV"),
+        "nba" to listOf("NBA"),
+        "diy" to listOf("DIY"),
+        "gps" to listOf("GPS"),
+        "usb" to listOf("USB"),
+        "cpu" to listOf("CPU"),
+        "gpu" to listOf("GPU"),
+        "fps" to listOf("FPS"),
+        "bgm" to listOf("BGM"),
+        "mv" to listOf("MV"),
+        "pv" to listOf("PV"),
+        "pk" to listOf("PK"),
+        "cp" to listOf("CP"),
+        "tv" to listOf("TV"),
+        "lol" to listOf("LOL", "lol"),
+        "emo" to listOf("emo"),
+        "cos" to listOf("cos"),
+        "bug" to listOf("bug"),
+        "git" to listOf("git"),
+        "github" to listOf("GitHub"),
+        "google" to listOf("Google"),
+        "wechat" to listOf("WeChat"),
+        "iphone" to listOf("iPhone"),
+        "ipad" to listOf("iPad"),
+        "ios" to listOf("iOS"),
+        "mac" to listOf("Mac"),
+        "android" to listOf("Android"),
+        "windows" to listOf("Windows"),
+        "linux" to listOf("Linux"),
+        "python" to listOf("Python"),
+        "java" to listOf("Java"),
+        "kotlin" to listOf("Kotlin"),
+        "pro" to listOf("Pro"),
+        "max" to listOf("Max"),
+        "plus" to listOf("Plus"),
+        "mini" to listOf("Mini"),
+        "hi" to listOf("hi", "Hi"),
+        "hey" to listOf("hey", "Hey"),
+        "hello" to listOf("hello", "Hello"),
+        "bye" to listOf("bye", "Bye"),
+        "yes" to listOf("yes"),
+        "no" to listOf("no"),
+        "good" to listOf("good"),
+        "nice" to listOf("nice"),
+        "cool" to listOf("cool"),
+        "cute" to listOf("cute"),
+        "sweet" to listOf("sweet"),
+        "chill" to listOf("chill"),
+        "vibe" to listOf("vibe"),
+        "love" to listOf("love"),
+        "baby" to listOf("baby"),
+        "miss" to listOf("miss"),
+        "sorry" to listOf("sorry"),
+        "thanks" to listOf("thanks"),
+        "thank" to listOf("thank"),
+        "please" to listOf("please"),
+        "wait" to listOf("wait"),
+        "done" to listOf("done"),
+        "ready" to listOf("ready"),
+        "busy" to listOf("busy"),
+        "free" to listOf("free"),
+        "work" to listOf("work"),
+        "code" to listOf("code"),
+        "test" to listOf("test"),
+        "demo" to listOf("demo"),
+        "beta" to listOf("beta"),
+        "check" to listOf("check"),
+        "email" to listOf("email"),
+        "phone" to listOf("phone"),
+        "link" to listOf("link"),
+        "file" to listOf("file"),
+        "time" to listOf("time"),
+        "today" to listOf("today"),
+        "tomorrow" to listOf("tomorrow"),
+        "weekend" to listOf("weekend"),
+        "morning" to listOf("morning"),
+        "night" to listOf("night"),
+        "sleep" to listOf("sleep"),
+        "coffee" to listOf("coffee"),
+        "lunch" to listOf("lunch"),
+        "dinner" to listOf("dinner"),
+        "movie" to listOf("movie"),
+        "music" to listOf("music"),
+        "game" to listOf("game"),
+        "party" to listOf("party"),
+        "date" to listOf("date"),
+        "meet" to listOf("meet"),
+        "chat" to listOf("chat"),
+        "call" to listOf("call"),
+        "send" to listOf("send"),
+        "help" to listOf("help"),
+        "open" to listOf("open"),
+        "close" to listOf("close"),
+        "start" to listOf("start"),
+        "stop" to listOf("stop"),
+        "happy" to listOf("happy")
+    )
+
     init {
         Thread({
             try {
@@ -161,12 +285,28 @@ class PinyinEngine(
                 .toList()
         } else emptyList()
 
-        // 能完整切分成音节时：精确词 > 单字/组合 > 前缀/缩写；否则：精确词 > 前缀/缩写 > 组合
+        // 中英混输匹配：精确英文词 + 英文前缀词
+        val engExact = englishWords[lower] ?: emptyList()
+        val engPrefix = if (n >= 2) {
+            englishWords.entries.asSequence()
+                .filter { it.key.length > n && it.key.startsWith(lower) }
+                .flatMap { it.value.asSequence() }
+                .take(4)
+                .toList()
+        } else emptyList()
+
+        // 能完整切分成音节时：精确中文词 > 单字/组合（前3后插入精确英文词） > 前缀/缩写
+        // 不能切分成音节时（如 ok/wifi/github/hello）：精确英文词优先 > 英文前缀 > 中文缩写
         val segmentable = segs[0]?.isNotEmpty() == true
         val merged = if (segmentable) {
-            exact + combo + prefix + abbr
+            val zhPrimary = (exact + combo).distinct()
+            if (engExact.isNotEmpty()) {
+                zhPrimary.take(3) + engExact + zhPrimary.drop(3) + prefix + abbr + engPrefix
+            } else {
+                zhPrimary + prefix + abbr + engPrefix
+            }
         } else {
-            exact + prefix + abbr + combo
+            exact + engExact + engPrefix + prefix + abbr + combo
         }
         return merged.distinct().take(limit)
     }
