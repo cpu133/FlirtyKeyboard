@@ -476,7 +476,7 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private fun showKeyPopup(anchor: View, options: List<String>) {
+    private fun showKeyPopup(anchor: View, options: List<String>, defaultIndex: Int = 0) {
         if (options.isEmpty() || !::rootView.isInitialized) return
         dismissKeyPopup()
 
@@ -531,7 +531,7 @@ class KeyboardService : InputMethodService() {
         popupRowView = row
         popupItemViews = views
         popupOptions = options
-        highlightPopupItem(0)
+        highlightPopupItem(defaultIndex)
 
         try {
             popup.showAtLocation(rootView, Gravity.TOP or Gravity.START, x, y)
@@ -602,12 +602,16 @@ class KeyboardService : InputMethodService() {
         view: View,
         previewLabel: String,
         optionsProvider: () -> List<String>,
+        defaultIndex: Int = 0,
         onTap: () -> Unit,
         onLongPressChosen: (String) -> Unit
     ) {
         var downRawX = 0f
         var downRawY = 0f
+        var lastRawX = 0f
+        var popupOpenRawX = 0f
         var popupShown = false
+        var popupDragged = false
         var cancelled = false
 
         view.setOnTouchListener { v, event ->
@@ -617,23 +621,33 @@ class KeyboardService : InputMethodService() {
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     downRawX = event.rawX
                     downRawY = event.rawY
+                    lastRawX = event.rawX
                     popupShown = false
+                    popupDragged = false
                     cancelled = false
                     cancelLongPress()
                     showPreviewBubble(v, previewLabel)
                     val r = Runnable {
                         if (cancelled) return@Runnable
                         popupShown = true
+                        popupDragged = false
+                        popupOpenRawX = lastRawX
                         v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        showKeyPopup(v, optionsProvider())
+                        showKeyPopup(v, optionsProvider(), defaultIndex)
                     }
                     longPressRunnable = r
                     mainHandler.postDelayed(r, 320L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    lastRawX = event.rawX
                     if (popupShown) {
-                        updatePopupSelection(event.rawX)
+                        if (!popupDragged && abs(event.rawX - popupOpenRawX) > dp(10)) {
+                            popupDragged = true
+                        }
+                        if (popupDragged) {
+                            updatePopupSelection(event.rawX)
+                        }
                     } else if (!cancelled && (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28))) {
                         cancelled = true
                         v.isPressed = false
@@ -710,11 +724,12 @@ class KeyboardService : InputMethodService() {
             previewLabel = displayLetter,
             optionsProvider = {
                 buildList {
-                    if (hint.isNotEmpty()) add(hint)
                     add(lowerCh.uppercase())
+                    if (hint.isNotEmpty()) add(hint)
                     add(lowerCh.toString())
                 }
             },
+            defaultIndex = if (hint.isNotEmpty()) 1 else 0,
             onTap = {
                 try {
                     onKey(displayLetter)
