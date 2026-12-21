@@ -238,9 +238,10 @@ class KeyboardService : InputMethodService() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
+            requestHideSelf(0)
         } catch (e: Throwable) {
             logError("openSettings", e)
-            Toast.makeText(this, "无法打开设置页", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "无法打开设置页: ${e.message ?: e}", Toast.LENGTH_SHORT).show()
         }
     }
 

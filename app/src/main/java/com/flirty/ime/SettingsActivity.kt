@@ -333,7 +333,14 @@ class SettingsActivity : Activity() {
     }
 
     private fun refreshUrlPreview() {
-        val resolved = currentFormConfig().resolvedUrl()
+        val resolved = AiConfig(
+            server = serverInput.text.toString().trim(),
+            port = portInput.text.toString().trim(),
+            apiKey = "",
+            model = AiClient.DEFAULT_MODEL,
+            temperature = 0.85f,
+            flirtLevel = 3
+        ).resolvedUrl()
         urlPreview.text = if (resolved.isNotEmpty()) {
             "最终请求地址：$resolved"
         } else {
