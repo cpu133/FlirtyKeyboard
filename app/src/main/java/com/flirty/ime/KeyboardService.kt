@@ -2,13 +2,13 @@ package com.flirty.ime
 
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
-import android.os.Environment
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -24,11 +25,8 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.Locale
 import kotlin.math.abs
 
 /** 撩撩输入法：拼音键盘 + 聊骚模式。 */
@@ -234,97 +232,47 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private data class AiConf(val url: String, val key: String, val model: String)
-
-    /**
-     * 从应用私有目录读取 AI 配置（避免硬编码密钥与分区存储权限问题）。
-     * 配置路径：<filesDir>/flirt_ai.conf 或 <externalFilesDir>/flirt_ai.conf
-     * 格式：
-     * url=https://your-endpoint/v1/chat/completions
-     * key=sk-xxx
-     * model=your-model
-     */
-    private fun aiConf(): AiConf? {
-        val sd = Environment.getExternalStorageDirectory()
-        val candidates = listOfNotNull(
-            File(filesDir, "flirt_ai.conf"),
-            getExternalFilesDir(null)?.let { File(it, "flirt_ai.conf") },
-            File(sd, "Download/DSH-Go/flirt_ai.conf"),
-            File(sd, "Download/flirt_ai.conf")
-        )
-        val file = candidates.firstOrNull { it.exists() && it.canRead() } ?: return null
-        return try {
-            val content = file.readText()
-            var url: String? = null
-            var key: String? = null
-            var model = "qwen4-35b-a3b-unbound-balanced"
-            for (line in content.lineSequence()) {
-                val trimmed = line.trim()
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
-                val eq = trimmed.indexOf('=')
-                if (eq <= 0) continue
-                val k = trimmed.substring(0, eq).trim()
-                val v = trimmed.substring(eq + 1).trim()
-                when (k) {
-                    "url" -> if (v.isNotEmpty()) url = v
-                    "key" -> if (v.isNotEmpty()) key = v
-                    "model" -> if (v.isNotEmpty()) model = v
-                }
+    private fun openSettings() {
+        try {
+            val intent = Intent(this, SettingsActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (url != null && key != null) AiConf(url, key, model) else null
-        } catch (_: Throwable) {
-            null
+            startActivity(intent)
+        } catch (e: Throwable) {
+            logError("openSettings", e)
+            Toast.makeText(this, "无法打开设置页", Toast.LENGTH_SHORT).show()
         }
     }
 
-    /** 返回 Pair(回复内容, 错误信息)。使用 JSONObject 构造和解析，防止转义/注入问题。 */
-    private fun aiReply(conf: AiConf, context: String): Pair<String?, String?> {
-        var conn: HttpURLConnection? = null
-        return try {
-            val payload = JSONObject().apply {
-                put("model", conf.model)
-                put(
-                    "messages",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("role", "user")
-                            put(
-                                "content",
-                                "对方说：$context。请用撩一点、自然的语气回一句中文，不超过30字，不要解释。"
-                            )
-                        }
-                    )
-                )
-            }
-            conn = (URL(conf.url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15000
-                readTimeout = 30000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer ${conf.key}")
-            }
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+    private fun readCurrentEditorText(): String {
+        val ic = currentInputConnection ?: return ""
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)?.text?.toString()
+        if (!extracted.isNullOrBlank()) return extracted.trim()
+        val before = ic.getTextBeforeCursor(200, 0)?.toString().orEmpty()
+        val after = ic.getTextAfterCursor(200, 0)?.toString().orEmpty()
+        return (before + after).trim()
+    }
 
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                return null to "AI 请求失败 (HTTP $code)"
+    private fun replaceCurrentEditorText(newText: String) {
+        val ic = currentInputConnection ?: return
+        ic.finishComposingText()
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)?.text
+        if (extracted != null && extracted.isNotEmpty()) {
+            ic.setSelection(0, extracted.length)
+            ic.commitText(newText, 1)
+        } else {
+            val before = ic.getTextBeforeCursor(500, 0)?.length ?: 0
+            val after = ic.getTextAfterCursor(500, 0)?.length ?: 0
+            if (before > 0 || after > 0) {
+                ic.deleteSurroundingText(before, after)
             }
-            val root = JSONObject(bodyText)
-            val reply = root.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-                .trim()
-            if (reply.isNotEmpty()) reply to null else null to "AI 返回为空"
-        } catch (e: Throwable) {
-            logError("aiReply", e)
-            null to "AI 请求异常: ${e.javaClass.simpleName}"
-        } finally {
-            conn?.disconnect()
+            ic.commitText(newText, 1)
         }
+        selectedPrefix.clear()
+        composing.clear()
+        sessionPinyin.clear()
+        lastCommitted = newText
+        updateCandidates()
     }
 
     private fun logError(tag: String, e: Throwable) {
@@ -1350,73 +1298,203 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun buildFlirtPanel(): View {
+        val cfg = AiClient.loadConfig(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
+
+        // 顶行：收起 + 设置入口
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, 0, 0, dp(4))
+            }
+        }
         val close = Button(this).apply {
             text = "✕ 收起聊骚面板"
             isAllCaps = false
-            textSize = 15f
+            textSize = 14.5f
             setTextColor(0xFFFF6B9A.toInt())
             background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
             setPadding(0, 0, 0, 0)
             minHeight = 0
             minimumHeight = 0
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-1, dp(38)).apply {
-                setMargins(0, 0, 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                setMargins(0, 0, dp(4), 0)
             }
             setOnClickListener { onKey("撩") }
         }
-        col.addView(close)
+        val settingsBtn = Button(this).apply {
+            text = "⚙️ 设置"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setPadding(0, 0, 0, 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(72), dp(36))
+            setOnClickListener { openSettings() }
+        }
+        headerRow.addView(close)
+        headerRow.addView(settingsBtn)
+        col.addView(headerRow)
 
-        // AI 按钮放最上面，保证一眼可见
-        col.addView(sectionLabel("🤖 AI 回复"))
-        val aiBtn = phraseButton("点我让 AI 接话").apply {
+        // AI 助手区：展示当前撩骚程度与温度 + 双操作按钮 + 3 条多风格候选区
+        val tempStr = String.format(Locale.US, "%.1f", cfg.temperature)
+        col.addView(sectionLabel("🤖 AI 助手 · 撩度 ${cfg.flirtLevel}/5 · 温度 $tempStr"))
+
+        val aiResultsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun renderAiCandidates(items: List<Pair<String, String>>, replaceEditor: Boolean) {
+            aiResultsBox.removeAllViews()
+            for ((style, text) in items) {
+                val card = Button(this).apply {
+                    this.text = "【$style】$text"
+                    isAllCaps = false
+                    textSize = 14.5f
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    setTextColor(0xFFFFFFFF.toInt())
+                    background = makeKeyBg(0xFF2F284A.toInt(), 0xFF493E70.toInt())
+                    minHeight = 0
+                    minimumHeight = 0
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                        setMargins(0, dp(2), 0, dp(2))
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (replaceEditor) {
+                            replaceCurrentEditorText(text)
+                        } else {
+                            commitTextAndClear(text, trackPrediction = false)
+                        }
+                    }
+                }
+                aiResultsBox.addView(card)
+            }
+        }
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(2), 0, dp(4))
+            }
+        }
+
+        lateinit var replyBtn: Button
+        lateinit var polishBtn: Button
+
+        replyBtn = Button(this).apply {
+            text = "🤖 生成 3 条回复"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = makeKeyBg(0xFF422848.toInt(), 0xFF5D3866.toInt())
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(0, 0, dp(3), 0)
+            }
             setOnClickListener {
                 if (aiBusy) {
                     Toast.makeText(this@KeyboardService, "AI 正在思考中，请稍候…", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                val ctx = lastContext.ifEmpty { readClipboard() }.also { lastContext = it }
+                val ctx = lastContext.ifEmpty { captureCurrentClipboard() }.also { lastContext = it }
                 if (ctx.isEmpty()) {
-                    Toast.makeText(this@KeyboardService, "先复制对方那句，再点 AI 回复", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@KeyboardService, "先复制对方那句，再点生成回复", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                val conf = aiConf()
-                if (conf == null) {
-                    Toast.makeText(
-                        this@KeyboardService,
-                        "未找到 AI 配置，请在应用 filesDir/flirt_ai.conf 配置 url/key",
-                        Toast.LENGTH_LONG
-                    ).show()
+                val liveCfg = AiClient.loadConfig(this@KeyboardService)
+                if (!liveCfg.isConfigured()) {
+                    Toast.makeText(this@KeyboardService, "请先点右上角 ⚙️ 设置填写服务器与 Key", Toast.LENGTH_LONG).show()
                     return@setOnClickListener
                 }
                 aiBusy = true
-                text = "🤖 AI 思考中…"
-                isEnabled = false
+                replyBtn.text = "AI 思考中…"
+                replyBtn.isEnabled = false
+                polishBtn.isEnabled = false
                 Thread {
-                    val (reply, err) = aiReply(conf, ctx)
+                    val (list, err) = AiClient.generateReplies(liveCfg, ctx)
                     mainHandler.post {
                         aiBusy = false
-                        text = "点我让 AI 接话"
-                        isEnabled = true
-                        if (reply != null) {
-                            currentInputConnection?.commitText(reply, 1)
-                            Toast.makeText(this@KeyboardService, reply, Toast.LENGTH_SHORT).show()
+                        replyBtn.text = "🤖 生成 3 条回复"
+                        replyBtn.isEnabled = true
+                        polishBtn.isEnabled = true
+                        if (list.isNotEmpty()) {
+                            renderAiCandidates(list, replaceEditor = false)
                         } else {
-                            Toast.makeText(
-                                this@KeyboardService,
-                                err ?: "AI 没回，再点一次",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            Toast.makeText(this@KeyboardService, err ?: "AI 没回，再点一次", Toast.LENGTH_LONG).show()
                         }
                     }
                 }.start()
             }
         }
-        col.addView(aiBtn)
+
+        polishBtn = Button(this).apply {
+            text = "✨ 润色当前输入"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = makeKeyBg(0xFF283A52.toInt(), 0xFF395273.toInt())
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(dp(3), 0, 0, 0)
+            }
+            setOnClickListener {
+                if (aiBusy) {
+                    Toast.makeText(this@KeyboardService, "AI 正在思考中，请稍候…", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val draft = readCurrentEditorText()
+                if (draft.isEmpty()) {
+                    Toast.makeText(this@KeyboardService, "先在输入框打一句草稿，再点一键润色", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val liveCfg = AiClient.loadConfig(this@KeyboardService)
+                if (!liveCfg.isConfigured()) {
+                    Toast.makeText(this@KeyboardService, "请先点右上角 ⚙️ 设置填写服务器与 Key", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                aiBusy = true
+                polishBtn.text = "润色中…"
+                replyBtn.isEnabled = false
+                polishBtn.isEnabled = false
+                Thread {
+                    val (list, err) = AiClient.polishDraft(liveCfg, draft)
+                    mainHandler.post {
+                        aiBusy = false
+                        polishBtn.text = "✨ 润色当前输入"
+                        replyBtn.isEnabled = true
+                        polishBtn.isEnabled = true
+                        if (list.isNotEmpty()) {
+                            renderAiCandidates(list, replaceEditor = true)
+                        } else {
+                            Toast.makeText(this@KeyboardService, err ?: "润色失败，再点一次", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+
+        actionRow.addView(replyBtn)
+        actionRow.addView(polishBtn)
+        col.addView(actionRow)
+        col.addView(aiResultsBox)
 
         // 触发词回复（来自剪贴板里对方刚说的话）
         val triggerReplies = FlirtBank.matchTriggers(lastContext)
@@ -1666,6 +1744,9 @@ class KeyboardService : InputMethodService() {
         sessionPinyin.clear()
         lastCommitted = ""
         lastContext = ""
+        // 同步设置页可能修改过的模糊音偏好
+        engine.fuzzyPinyin = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)
         if (panelMode != PanelMode.KEYBOARD && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
             buildKeyboard()

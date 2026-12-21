@@ -1,0 +1,398 @@
+package com.flirty.ime
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import java.util.Locale
+
+/** 撩撩输入法设置页：配置 AI 服务器、端口、API Key、模型、温度、撩骚程度及输入法偏好。 */
+class SettingsActivity : Activity() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var serverInput: EditText
+    private lateinit var portInput: EditText
+    private lateinit var keyInput: EditText
+    private lateinit var modelInput: EditText
+    private lateinit var urlPreview: TextView
+    private lateinit var tempLabel: TextView
+    private lateinit var tempSeek: SeekBar
+    private lateinit var flirtLabel: TextView
+    private lateinit var flirtSeek: SeekBar
+    private lateinit var fuzzySwitch: Switch
+    private lateinit var testBtn: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val cfg = AiClient.loadConfig(this)
+        val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(0xFF141420.toInt())
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(20), dp(16), dp(28))
+        }
+        scroll.addView(root)
+
+        // 标题
+        root.addView(TextView(this).apply {
+            text = "💘 撩撩输入法设置"
+            textSize = 22f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, 0, 0, dp(4))
+        })
+        root.addView(TextView(this).apply {
+            text = "配置 AI 模型接口、生成温度与撩骚尺度"
+            textSize = 13f
+            setTextColor(0xFF9A9AB0.toInt())
+            setPadding(0, 0, 0, dp(16))
+        })
+
+        // 卡片 1：AI 接口配置
+        val serverCard = cardContainer()
+        serverCard.addView(cardTitle("🤖 AI 服务器与密钥"))
+
+        serverCard.addView(fieldLabel("服务器地址 (Host 或完整 URL)"))
+        serverInput = styledEditText(
+            initial = cfg.server,
+            hint = "如 http://cpu133.duckdns.org 或 https://api.openai.com",
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        )
+        serverCard.addView(serverInput)
+
+        serverCard.addView(fieldLabel("端口号（可选，地址已含端口可留空）"))
+        portInput = styledEditText(
+            initial = cfg.port,
+            hint = "如 47830",
+            inputType = InputType.TYPE_CLASS_NUMBER
+        )
+        serverCard.addView(portInput)
+
+        serverCard.addView(fieldLabel("API Key"))
+        val keyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        var keyVisible = false
+        keyInput = styledEditText(
+            initial = cfg.apiKey,
+            hint = "sk-...",
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(0, dp(4), dp(6), dp(10))
+            }
+        }
+        val toggleKeyBtn = Button(this).apply {
+            text = "显示"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = roundedBg(0xFF2D2D46.toInt(), 8)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0
+            minimumWidth = 0
+            layoutParams = LinearLayout.LayoutParams(-2, dp(42)).apply {
+                setMargins(0, dp(4), 0, dp(10))
+            }
+            setOnClickListener {
+                keyVisible = !keyVisible
+                keyInput.inputType = if (keyVisible) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                keyInput.setSelection(keyInput.text.length)
+                text = if (keyVisible) "隐藏" else "显示"
+            }
+        }
+        keyRow.addView(keyInput)
+        keyRow.addView(toggleKeyBtn)
+        serverCard.addView(keyRow)
+
+        serverCard.addView(fieldLabel("模型名称 (Model)"))
+        modelInput = styledEditText(
+            initial = cfg.model,
+            hint = AiClient.DEFAULT_MODEL,
+            inputType = InputType.TYPE_CLASS_TEXT
+        )
+        serverCard.addView(modelInput)
+
+        urlPreview = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(0xFF7DD3FC.toInt())
+            setPadding(dp(2), dp(2), dp(2), dp(4))
+        }
+        serverCard.addView(urlPreview)
+        root.addView(serverCard)
+
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                refreshUrlPreview()
+            }
+        }
+        serverInput.addTextChangedListener(watcher)
+        portInput.addTextChangedListener(watcher)
+        refreshUrlPreview()
+
+        // 卡片 2：模型温度与撩骚程度
+        val styleCard = cardContainer()
+        styleCard.addView(cardTitle("🎛️ 生成参数与撩骚程度"))
+
+        val initTempStep = (cfg.temperature * 10f).toInt().coerceIn(0, 15)
+        tempLabel = TextView(this).apply {
+            text = formatTempLabel(initTempStep / 10f)
+            textSize = 14f
+            setTextColor(0xFFEFEFEF.toInt())
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        styleCard.addView(tempLabel)
+
+        tempSeek = SeekBar(this).apply {
+            max = 15 // 0.0 .. 1.5
+            progress = initTempStep
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    tempLabel.text = formatTempLabel(progress / 10f)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        styleCard.addView(tempSeek)
+        styleCard.addView(helperNote("温度越低回复越稳重保守，越高越天马行空（推荐 0.7 - 1.0）"))
+
+        val initFlirtProgress = (cfg.flirtLevel - 1).coerceIn(0, 4)
+        flirtLabel = TextView(this).apply {
+            text = "撩骚程度：${AiClient.flirtLevelLabel(cfg.flirtLevel)}"
+            textSize = 14f
+            setTextColor(0xFFFF6B9A.toInt())
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        styleCard.addView(flirtLabel)
+
+        flirtSeek = SeekBar(this).apply {
+            max = 4 // 1 .. 5
+            progress = initFlirtProgress
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    flirtLabel.text = "撩骚程度：${AiClient.flirtLevelLabel(progress + 1)}"
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        styleCard.addView(flirtSeek)
+        styleCard.addView(helperNote("同时影响「AI 生成 3 条回复」与「一键润色当前输入」的风格尺度"))
+        root.addView(styleCard)
+
+        // 卡片 3：输入法偏好
+        val imeCard = cardContainer()
+        imeCard.addView(cardTitle("⌨️ 输入法偏好"))
+        val fuzzyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        fuzzyRow.addView(TextView(this).apply {
+            text = "开启模糊音 (zh/z, sh/s, n/l, in/ing...)"
+            textSize = 14f
+            setTextColor(0xFFEFEFEF.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        fuzzySwitch = Switch(this).apply {
+            isChecked = fuzzyEnabled
+        }
+        fuzzyRow.addView(fuzzySwitch)
+        imeCard.addView(fuzzyRow)
+        root.addView(imeCard)
+
+        // 操作按钮行
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(10), 0, dp(8))
+            }
+        }
+        val saveBtn = Button(this).apply {
+            text = "💾 保存配置"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = roundedBg(0xFFE04D80.toInt(), 10)
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(0, 0, dp(6), 0)
+            }
+            setOnClickListener {
+                saveAll()
+                Toast.makeText(this@SettingsActivity, "配置已保存", Toast.LENGTH_SHORT).show()
+            }
+        }
+        testBtn = Button(this).apply {
+            text = "🔌 测试连接"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = roundedBg(0xFF3A3A60.toInt(), 10)
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(6), 0, 0, 0)
+            }
+            setOnClickListener {
+                val cur = saveAll()
+                testBtn.isEnabled = false
+                testBtn.text = "测试中…"
+                Thread {
+                    val (ok, msg) = AiClient.testConnection(cur)
+                    mainHandler.post {
+                        testBtn.isEnabled = true
+                        testBtn.text = "🔌 测试连接"
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            if (ok) "✅ $msg" else "❌ $msg",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.start()
+            }
+        }
+        btnRow.addView(saveBtn)
+        btnRow.addView(testBtn)
+        root.addView(btnRow)
+
+        val sysImeBtn = Button(this).apply {
+            text = "打开系统输入法设置（启用/切换撩撩输入法）"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = roundedBg(0xFF222236.toInt(), 10)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(42)).apply {
+                setMargins(0, dp(4), 0, dp(12))
+            }
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                } catch (_: Throwable) {
+                    Toast.makeText(this@SettingsActivity, "请在系统设置中手动启用输入法", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        root.addView(sysImeBtn)
+
+        root.addView(TextView(this).apply {
+            text = "撩撩输入法 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            textSize = 12f
+            setTextColor(0xFF7A7A95.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(8))
+        })
+
+        setContentView(scroll)
+    }
+
+    private fun currentFormConfig(): AiConfig = AiConfig(
+        server = serverInput.text.toString().trim(),
+        port = portInput.text.toString().trim(),
+        apiKey = keyInput.text.toString().trim(),
+        model = modelInput.text.toString().trim().ifEmpty { AiClient.DEFAULT_MODEL },
+        temperature = tempSeek.progress / 10f,
+        flirtLevel = flirtSeek.progress + 1
+    )
+
+    private fun saveAll(): AiConfig {
+        val cfg = currentFormConfig()
+        AiClient.saveConfig(this, cfg)
+        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
+            .apply()
+        return cfg
+    }
+
+    private fun refreshUrlPreview() {
+        val resolved = currentFormConfig().resolvedUrl()
+        urlPreview.text = if (resolved.isNotEmpty()) {
+            "最终请求地址：$resolved"
+        } else {
+            "最终请求地址：（填写服务器地址后自动预览）"
+        }
+    }
+
+    private fun formatTempLabel(t: Float): String =
+        String.format(Locale.US, "模型温度 (Temperature)：%.1f", t)
+
+    private fun dp(v: Int) = (resources.displayMetrics.density * v).toInt()
+
+    private fun roundedBg(color: Int, radiusDp: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+    }
+
+    private fun cardContainer() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBg(0xFF202034.toInt(), 12)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(0, 0, 0, dp(12))
+        }
+    }
+
+    private fun cardTitle(t: String) = TextView(this).apply {
+        text = t
+        textSize = 15.5f
+        setTextColor(0xFFFF6B9A.toInt())
+        setPadding(0, 0, 0, dp(8))
+    }
+
+    private fun fieldLabel(t: String) = TextView(this).apply {
+        text = t
+        textSize = 13f
+        setTextColor(0xFFC8C8DC.toInt())
+        setPadding(0, dp(4), 0, dp(2))
+    }
+
+    private fun helperNote(t: String) = TextView(this).apply {
+        text = t
+        textSize = 11.5f
+        setTextColor(0xFF8A8AA6.toInt())
+        setPadding(0, dp(2), 0, dp(4))
+    }
+
+    private fun styledEditText(initial: String, hint: String, inputType: Int) = EditText(this).apply {
+        setText(initial)
+        this.hint = hint
+        this.inputType = inputType
+        textSize = 14f
+        setTextColor(0xFFFFFFFF.toInt())
+        setHintTextColor(0xFF6E6E8A.toInt())
+        background = roundedBg(0xFF2B2B44.toInt(), 8)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        isSingleLine = true
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(0, dp(4), 0, dp(10))
+        }
+    }
+}

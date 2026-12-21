@@ -1,0 +1,270 @@
+package com.flirty.ime
+
+import android.content.Context
+import android.os.Environment
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class AiConfig(
+    val server: String,
+    val port: String,
+    val apiKey: String,
+    val model: String,
+    val temperature: Float,
+    val flirtLevel: Int
+) {
+    fun isConfigured(): Boolean = server.isNotBlank() && apiKey.isNotBlank()
+
+    /** 根据服务器地址与可选端口拼出完整的 OpenAI 兼容 /v1/chat/completions 地址。 */
+    fun resolvedUrl(): String {
+        val raw = server.trim().trimEnd('/')
+        if (raw.isEmpty()) return ""
+        val withScheme = if (raw.startsWith("http://") || raw.startsWith("https://")) {
+            raw
+        } else {
+            if (port.isNotBlank()) "http://$raw" else "https://$raw"
+        }
+        val schemeIdx = withScheme.indexOf("://")
+        val afterScheme = withScheme.substring(schemeIdx + 3)
+        val slashIdx = afterScheme.indexOf('/')
+        val hostPart = if (slashIdx >= 0) afterScheme.substring(0, slashIdx) else afterScheme
+        val pathPart = if (slashIdx >= 0) afterScheme.substring(slashIdx) else ""
+
+        val p = port.trim()
+        val finalHost = if (p.isNotEmpty() && !hostPart.contains(':')) {
+            "$hostPart:$p"
+        } else {
+            hostPart
+        }
+        val finalPath = when {
+            pathPart.contains("/chat/completions") -> pathPart
+            pathPart.endsWith("/v1") -> "$pathPart/chat/completions"
+            pathPart.isEmpty() -> "/v1/chat/completions"
+            else -> "$pathPart/v1/chat/completions"
+        }
+        return "${withScheme.substring(0, schemeIdx + 3)}$finalHost$finalPath"
+    }
+}
+
+/**
+ * AI 客户端：统一管理配置读写、3 条多风格回复生成、当前输入润色、连接测试。
+ */
+object AiClient {
+
+    const val PREFS_NAME = "flirty_ime_prefs"
+    const val DEFAULT_MODEL = "qwen4-35b-a3b-unbound-balanced"
+
+    fun flirtLevelLabel(level: Int): String = when (level.coerceIn(1, 5)) {
+        1 -> "1 · 礼貌克制（自然友好）"
+        2 -> "2 · 温柔微甜（轻度暖心）"
+        3 -> "3 · 幽默拉扯（俏皮推拉）"
+        4 -> "4 · 暧昧升温（明显心动）"
+        5 -> "5 · 直球高糖（热烈撩人）"
+        else -> "3 · 幽默拉扯（俏皮推拉）"
+    }
+
+    fun flirtLevelPrompt(level: Int): String = when (level.coerceIn(1, 5)) {
+        1 -> "礼貌克制、自然友好、不油腻"
+        2 -> "温柔微甜、带一点关心和好感"
+        3 -> "幽默俏皮、轻微拉扯推拉、自然不油腻"
+        4 -> "明显暧昧、让人心动、带点撒娇或偏爱感"
+        5 -> "直球高糖、热烈撩人、毫不掩饰喜欢"
+        else -> "幽默俏皮、轻微拉扯推拉"
+    }
+
+    fun loadConfig(context: Context): AiConfig {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        var server = prefs.getString("ai_server", "").orEmpty().trim()
+        var port = prefs.getString("ai_port", "").orEmpty().trim()
+        var key = prefs.getString("ai_key", "").orEmpty().trim()
+        var model = prefs.getString("ai_model", DEFAULT_MODEL).orEmpty().trim().ifEmpty { DEFAULT_MODEL }
+        val temp = prefs.getFloat("ai_temp", 0.85f).coerceIn(0f, 1.5f)
+        val flirtLevel = prefs.getInt("ai_flirt_level", 3).coerceIn(1, 5)
+
+        // 若设置页尚未填写，自动兜底读取 flirt_ai.conf（兼容旧配置方式）
+        if (server.isEmpty() || key.isEmpty()) {
+            val fileConf = loadLegacyConfFile(context)
+            if (fileConf != null) {
+                if (server.isEmpty()) server = fileConf.first
+                if (key.isEmpty()) key = fileConf.second
+                if (model == DEFAULT_MODEL && fileConf.third.isNotEmpty()) model = fileConf.third
+            }
+        }
+        return AiConfig(server, port, key, model, temp, flirtLevel)
+    }
+
+    fun saveConfig(context: Context, cfg: AiConfig) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("ai_server", cfg.server.trim())
+            .putString("ai_port", cfg.port.trim())
+            .putString("ai_key", cfg.apiKey.trim())
+            .putString("ai_model", cfg.model.trim().ifEmpty { DEFAULT_MODEL })
+            .putFloat("ai_temp", cfg.temperature.coerceIn(0f, 1.5f))
+            .putInt("ai_flirt_level", cfg.flirtLevel.coerceIn(1, 5))
+            .apply()
+    }
+
+    private fun loadLegacyConfFile(context: Context): Triple<String, String, String>? {
+        val sd = try {
+            Environment.getExternalStorageDirectory()
+        } catch (_: Throwable) {
+            null
+        }
+        val candidates = listOfNotNull(
+            File(context.filesDir, "flirt_ai.conf"),
+            context.getExternalFilesDir(null)?.let { File(it, "flirt_ai.conf") },
+            sd?.let { File(it, "Download/DSH-Go/flirt_ai.conf") },
+            sd?.let { File(it, "Download/flirt_ai.conf") }
+        )
+        val file = candidates.firstOrNull { it.exists() && it.canRead() } ?: return null
+        return try {
+            val content = file.readText()
+            var url = ""
+            var key = ""
+            var model = ""
+            for (line in content.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                val eq = trimmed.indexOf('=')
+                if (eq <= 0) continue
+                val k = trimmed.substring(0, eq).trim()
+                val v = trimmed.substring(eq + 1).trim()
+                when (k) {
+                    "url" -> url = v
+                    "key" -> key = v
+                    "model" -> model = v
+                }
+            }
+            if (url.isNotEmpty() && key.isNotEmpty()) Triple(url, key, model) else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 一次生成 3 条不同风格的回复候选（温柔 / 幽默 / 直球）。 */
+    fun generateReplies(cfg: AiConfig, otherText: String): Pair<List<Pair<String, String>>, String?> {
+        val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val prompt = """
+            对方发来消息：「$otherText」
+            请按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，给出 3 条不同风格的中文回复，每条不超过 30 字，自然像真人微信聊天，不要解释、不要加引号、不要序号。
+            严格按以下 3 行格式输出：
+            温柔|回复内容
+            幽默|回复内容
+            直球|回复内容
+        """.trimIndent()
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 240)
+        if (raw == null) return emptyList<Pair<String, String>>() to err
+        val parsed = parseThreeOptions(raw, listOf("温柔", "幽默", "直球"))
+        return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
+    }
+
+    /** 一键润色用户当前输入框里的话，返回 3 条升级版候选。 */
+    fun polishDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+        val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val prompt = """
+            我准备给对方发这句话：「$draft」
+            请保留原意，按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，帮我润色改写成 3 个更好听、更有情商的版本，每条不超过 35 字，不要解释、不要加引号、不要序号。
+            严格按以下 3 行格式输出：
+            高情商|改写内容
+            幽默|改写内容
+            暧昧|改写内容
+        """.trimIndent()
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 260)
+        if (raw == null) return emptyList<Pair<String, String>>() to err
+        val parsed = parseThreeOptions(raw, listOf("高情商", "幽默", "暧昧"))
+        return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
+    }
+
+    /** 测试 AI 连接是否正常。 */
+    fun testConnection(cfg: AiConfig): Pair<Boolean, String> {
+        if (!cfg.isConfigured()) return false to "请先填写服务器地址和 API Key"
+        val (raw, err) = callChat(cfg, "只回复两个字：正常", maxTokens = 24)
+        return if (raw != null) {
+            true to "连接成功（模型回复：${raw.take(20)}）"
+        } else {
+            false to (err ?: "连接失败")
+        }
+    }
+
+    private fun parseThreeOptions(raw: String, defaultLabels: List<String>): List<Pair<String, String>> {
+        val lines = raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val out = ArrayList<Pair<String, String>>(3)
+        for ((idx, line) in lines.withIndex()) {
+            if (out.size >= 3) break
+            val cleaned = line.replace(Regex("^[0-9]+[.、\\s]+"), "")
+            val sep = cleaned.indexOfFirst { it == '|' || it == '｜' }
+            if (sep in 1..6 && sep < cleaned.length - 1) {
+                val label = cleaned.substring(0, sep).trim()
+                val text = cleaned.substring(sep + 1).trim().trim('"', '“', '”', '「', '」')
+                if (text.isNotEmpty()) out.add(label to text)
+            } else {
+                val text = cleaned.trim('"', '“', '”', '「', '」')
+                if (text.isNotEmpty()) {
+                    val label = defaultLabels.getOrElse(idx) { "建议${idx + 1}" }
+                    out.add(label to text)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun callChat(
+        cfg: AiConfig,
+        prompt: String,
+        maxTokens: Int
+    ): Pair<String?, String?> {
+        val urlStr = cfg.resolvedUrl()
+        if (urlStr.isEmpty()) return null to "服务器地址为空"
+        var conn: HttpURLConnection? = null
+        return try {
+            val payload = JSONObject().apply {
+                put("model", cfg.model.ifEmpty { DEFAULT_MODEL })
+                put("temperature", cfg.temperature.toDouble())
+                put("max_tokens", maxTokens)
+                put(
+                    "messages",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("content", prompt)
+                        }
+                    )
+                )
+            }
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 30000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return null to "AI 请求失败 (HTTP $code)"
+            }
+            val root = JSONObject(bodyText)
+            val content = root.getJSONArray("choices")
+                .getJSONObject(0)
+                .getJSONObject("message")
+                .getString("content")
+                .trim()
+            if (content.isNotEmpty()) content to null else null to "AI 返回为空"
+        } catch (e: Throwable) {
+            null to "AI 请求异常: ${e.javaClass.simpleName} ${e.message.orEmpty().take(40)}"
+        } finally {
+            conn?.disconnect()
+        }
+    }
+}
