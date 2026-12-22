@@ -367,6 +367,28 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    private fun openImagePicker() {
+        val liveCfg = AiClient.loadConfig(this)
+        if (!liveCfg.isConfigured()) {
+            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写支持视觉的模型与 Key", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (ScreenReplyBus.busy) {
+            Toast.makeText(this, "AI 识图正在处理中，请稍候…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val intent = Intent(this, ImagePickActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            requestHideSelf(0)
+        } catch (e: Throwable) {
+            logError("openImagePicker", e)
+            Toast.makeText(this, "无法打开相册: ${e.message ?: e}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun openScreenCapture() {
         val liveCfg = AiClient.loadConfig(this)
         if (!liveCfg.isConfigured()) {
@@ -3122,26 +3144,57 @@ class KeyboardService : InputMethodService() {
         actionRow.addView(transBtn)
         col.addView(actionRow)
 
+        val visionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, 0, 0, dp(4))
+            }
+        }
         val screenBtn = Button(this).apply {
-            text = if (ScreenReplyBus.busy) "📸 截屏识图中…" else "📸 截屏发给 AI 生成 3 条回复"
+            text = if (ScreenReplyBus.busy) "📸 识图中…" else "📸 截屏回话"
             isAllCaps = false
             textSize = 13.5f
             isEnabled = !ScreenReplyBus.busy
             setTextColor(palette.textPrimary)
             background = makeKeyBg(palette.activeBg, palette.activePressed)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            minWidth = 0
+            minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                setMargins(0, 0, 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(0, 0, dp(3), 0)
             }
             setOnClickListener {
                 vibrate(this)
                 openScreenCapture()
             }
         }
-        col.addView(screenBtn)
+        val pickImgBtn = Button(this).apply {
+            text = if (ScreenReplyBus.busy) "🖼️ 识图中…" else "🖼️ 选图回话"
+            isAllCaps = false
+            textSize = 13.5f
+            isEnabled = !ScreenReplyBus.busy
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.activeBg, palette.activePressed)
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(dp(3), 0, 0, 0)
+            }
+            setOnClickListener {
+                vibrate(this)
+                openImagePicker()
+            }
+        }
+        visionRow.addView(screenBtn)
+        visionRow.addView(pickImgBtn)
+        col.addView(visionRow)
         col.addView(aiResultsBox)
 
         // 若刚刚通过「截屏识图」生成了回复，自动展示在候选区
