@@ -41,6 +41,10 @@ class SettingsActivity : Activity() {
     private lateinit var layoutBtns: Map<String, Button>
     private var selectedTheme: String = "system"
     private lateinit var themeBtns: Map<String, Button>
+    private var selectedHeight: String = "normal"
+    private lateinit var heightBtns: Map<String, Button>
+    private var selectedOneHand: String = "off"
+    private lateinit var oneHandBtns: Map<String, Button>
     private val quickPhrases = LinkedHashMap<String, String>()
     private lateinit var phraseListContainer: LinearLayout
     private lateinit var testBtn: Button
@@ -54,6 +58,8 @@ class SettingsActivity : Activity() {
         selectedLayout = prefs.getString("input_layout", null)
             ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
         selectedTheme = prefs.getString("theme_mode", "system") ?: "system"
+        selectedHeight = prefs.getString("key_height", "normal") ?: "normal"
+        selectedOneHand = prefs.getString("one_hand_mode", "off") ?: "off"
         quickPhrases.clear()
         quickPhrases.putAll(QuickPhrases.load(this))
 
@@ -310,6 +316,74 @@ class SettingsActivity : Activity() {
         themeBtns = tMap
         refreshThemeButtons()
         imeCard.addView(themeRow)
+
+        imeCard.addView(fieldLabel("键盘高度"))
+        val heightRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(4), 0, dp(4))
+            }
+        }
+        val hMap = LinkedHashMap<String, Button>()
+        for ((key, title) in listOf("compact" to "紧凑", "normal" to "标准", "tall" to "加高")) {
+            val b = Button(this).apply {
+                text = title
+                isAllCaps = false
+                textSize = 13f
+                setPadding(0, 0, 0, 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    selectedHeight = key
+                    refreshHeightButtons()
+                }
+            }
+            hMap[key] = b
+            heightRow.addView(b)
+        }
+        heightBtns = hMap
+        refreshHeightButtons()
+        imeCard.addView(heightRow)
+
+        imeCard.addView(fieldLabel("单手模式"))
+        val oneHandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(4), 0, dp(4))
+            }
+        }
+        val ohMap = LinkedHashMap<String, Button>()
+        for ((key, title) in listOf("off" to "全宽", "left" to "左手模式", "right" to "右手模式")) {
+            val b = Button(this).apply {
+                text = title
+                isAllCaps = false
+                textSize = 13f
+                setPadding(0, 0, 0, 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    selectedOneHand = key
+                    refreshOneHandButtons()
+                }
+            }
+            ohMap[key] = b
+            oneHandRow.addView(b)
+        }
+        oneHandBtns = ohMap
+        refreshOneHandButtons()
+        imeCard.addView(oneHandRow)
         root.addView(imeCard)
 
         // 卡片 4：快捷短语 / 常用语（Text Expansion）
@@ -471,6 +545,8 @@ class SettingsActivity : Activity() {
             .putString("input_layout", selectedLayout)
             .putBoolean("layout_t9", selectedLayout == "t9")
             .putString("theme_mode", selectedTheme)
+            .putString("key_height", selectedHeight)
+            .putString("one_hand_mode", selectedOneHand)
             .apply()
         QuickPhrases.save(this, quickPhrases)
         return cfg
@@ -488,6 +564,22 @@ class SettingsActivity : Activity() {
         for ((key, btn) in themeBtns) {
             val active = (key == selectedTheme)
             btn.background = roundedBg(if (active) 0xFF2563EB.toInt() else 0xFF2B2B44.toInt(), 8)
+            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
+        }
+    }
+
+    private fun refreshHeightButtons() {
+        for ((key, btn) in heightBtns) {
+            val active = (key == selectedHeight)
+            btn.background = roundedBg(if (active) 0xFF0D9488.toInt() else 0xFF2B2B44.toInt(), 8)
+            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
+        }
+    }
+
+    private fun refreshOneHandButtons() {
+        for ((key, btn) in oneHandBtns) {
+            val active = (key == selectedOneHand)
+            btn.background = roundedBg(if (active) 0xFF7C3AED.toInt() else 0xFF2B2B44.toInt(), 8)
             btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
         }
     }

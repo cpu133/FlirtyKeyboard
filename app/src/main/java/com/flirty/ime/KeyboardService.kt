@@ -42,7 +42,7 @@ class KeyboardService : InputMethodService() {
     private lateinit var keysArea: LinearLayout
 
     private enum class ShiftState { OFF, ONCE, LOCKED }
-    private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES }
+    private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES, EDIT }
     private enum class InputLayout(val prefValue: String, val label: String) {
         QWERTY("qwerty", "26键全拼"),
         T9("t9", "9键九宫格"),
@@ -76,10 +76,26 @@ class KeyboardService : InputMethodService() {
     private var lastShiftTapTime = 0L
     private var aiBusy = false
     private var palette: KeyboardPalette = ThemeColors.DARK
+    private var keyHeightMode: String = "normal"
+    private var oneHandMode: String = "off"
     private var isPasswordField = false
     private var savedNormalEnglishMode = false
     private var autoForcedMode = false
     private var quickPhrases: Map<String, String> = emptyMap()
+    private var editSelecting = false
+    private var lastDeletedText = ""
+    private var lastSpaceTapTime = 0L
+
+    private val pairedPunct: Map<String, String> = mapOf(
+        "（" to "（）",
+        "“" to "“”",
+        "《" to "《》",
+        "「" to "「」",
+        "【" to "【】",
+        "(" to "()",
+        "[" to "[]",
+        "{" to "{}"
+    )
 
     private var t9SideBar: LinearLayout? = null
     private var multiTapDigit: Char = '\u0000'
@@ -116,6 +132,8 @@ class KeyboardService : InputMethodService() {
         palette = ThemeColors.resolvePalette(this)
         quickPhrases = QuickPhrases.load(this)
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        keyHeightMode = prefs.getString("key_height", "normal") ?: "normal"
+        oneHandMode = prefs.getString("one_hand_mode", "off") ?: "off"
         inputLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
             prefs.getBoolean("layout_t9", false)
@@ -272,6 +290,14 @@ class KeyboardService : InputMethodService() {
 
     private fun dp(v: Int) = (resources.displayMetrics.density * v).toInt()
 
+    private fun keyH(): Int = dp(
+        when (keyHeightMode) {
+            "compact" -> 42
+            "tall" -> 52
+            else -> 46
+        }
+    )
+
     private fun makeKeyBg(normalColor: Int, pressedColor: Int): StateListDrawable {
         val radius = dp(6).toFloat()
         val normal = GradientDrawable().apply {
@@ -380,7 +406,7 @@ class KeyboardService : InputMethodService() {
         }
         val p = LinearLayout.LayoutParams(
             if (w > 0) dp(w) else 0,
-            dp(46)
+            keyH()
         ).apply {
             weight = if (w > 0) 0f else 1f
             setMargins(dp(2), dp(3), dp(2), dp(3))
@@ -400,14 +426,24 @@ class KeyboardService : InputMethodService() {
     @SuppressLint("ClickableViewAccessibility")
     private fun backspaceButton(): Button = keyButton("⌫", w = 48, isFunc = true, textSp = 17f).apply {
         setOnClickListener(null)
+        var downRawX = 0f
+        var lastSwipeX = 0f
+        var swiped = false
+        val swipeBuffer = StringBuilder()
+
         setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
+                    downRawX = event.rawX
+                    lastSwipeX = event.rawX
+                    swiped = false
+                    swipeBuffer.clear()
                     performBackspace()
                     stopBackspaceRepeat()
                     val r = object : Runnable {
                         override fun run() {
+                            if (swiped) return
                             performBackspace()
                             mainHandler.postDelayed(this, 65L)
                         }
@@ -416,14 +452,72 @@ class KeyboardService : InputMethodService() {
                     mainHandler.postDelayed(r, 380L)
                     true
                 }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!hasComposing()) {
+                        val movedLeft = downRawX - event.rawX
+                        if (!swiped && movedLeft > dp(24)) {
+                            swiped = true
+                            stopBackspaceRepeat()
+                            lastSwipeX = event.rawX
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            val chunk = deleteWordChunkBeforeCursor()
+                            if (chunk.isNotEmpty()) swipeBuffer.insert(0, chunk)
+                        } else if (swiped) {
+                            while (lastSwipeX - event.rawX >= dp(24)) {
+                                lastSwipeX -= dp(24)
+                                val chunk = deleteWordChunkBeforeCursor()
+                                if (chunk.isNotEmpty()) swipeBuffer.insert(0, chunk)
+                            }
+                        }
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
                     stopBackspaceRepeat()
+                    if (swiped && swipeBuffer.isNotEmpty()) {
+                        lastDeletedText = swipeBuffer.toString()
+                        updateCandidates()
+                    }
                     true
                 }
                 else -> false
             }
         }
+    }
+
+    /** 左滑退格时按词/标点边界删除前文一小段，返回被删除的文本以便撤销。 */
+    private fun deleteWordChunkBeforeCursor(): String {
+        val ic = currentInputConnection ?: return ""
+        val before = ic.getTextBeforeCursor(24, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return ""
+        var count = 0
+        var i = before.length - 1
+        // 先跳过末尾空白
+        while (i >= 0 && before[i].isWhitespace()) {
+            count++; i--
+        }
+        if (i >= 0) {
+            val isAscii = before[i] in 'a'..'z' || before[i] in 'A'..'Z' || before[i] in '0'..'9'
+            if (isAscii) {
+                while (i >= 0 && (before[i] in 'a'..'z' || before[i] in 'A'..'Z' || before[i] in '0'..'9')) {
+                    count++; i--
+                }
+            } else {
+                // 中文按最多 4 字或遇到标点/空白截断
+                var taken = 0
+                while (i >= 0 && taken < 4 && !before[i].isWhitespace() &&
+                    before[i] !in "，。？！、；：,.?!;:\n"
+                ) {
+                    count++; taken++; i--
+                }
+                if (count == 0) count = 1
+            }
+        }
+        if (count <= 0) count = 1
+        val deleted = before.takeLast(count)
+        ic.deleteSurroundingText(count, 0)
+        return deleted
     }
 
     private fun stopBackspaceRepeat() {
@@ -471,13 +565,25 @@ class KeyboardService : InputMethodService() {
         ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
+    private fun sendNavKey(keyCode: Int) {
+        val ic = currentInputConnection ?: return
+        if (editSelecting) {
+            val now = System.currentTimeMillis()
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, KeyEvent.META_SHIFT_ON))
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, KeyEvent.META_SHIFT_ON))
+        } else {
+            sendKeyDownUp(keyCode)
+        }
+    }
+
     private fun handleEnter() {
         if (hasComposing()) {
             commitPinyin()
             return
         }
-        if (lastCommitted.isNotEmpty()) {
+        if (lastCommitted.isNotEmpty() || lastDeletedText.isNotEmpty()) {
             lastCommitted = ""
+            lastDeletedText = ""
             updateCandidates()
         }
         val ic = currentInputConnection ?: return
@@ -499,6 +605,10 @@ class KeyboardService : InputMethodService() {
         }
         if (!handled) {
             sendKeyDownUp(KeyEvent.KEYCODE_ENTER)
+            if (englishMode && !isPasswordField && !numberMode && !symbolMode && shiftState == ShiftState.OFF) {
+                shiftState = ShiftState.ONCE
+                buildKeyboard()
+            }
         }
     }
 
@@ -750,7 +860,7 @@ class KeyboardService : InputMethodService() {
 
         val container = FrameLayout(this).apply {
             background = makeKeyBg(palette.keyBg, palette.keyPressed)
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         }
@@ -807,7 +917,7 @@ class KeyboardService : InputMethodService() {
             onLongPressChosen = { chosen ->
                 try {
                     if (composing.isNotEmpty()) commitPinyin()
-                    currentInputConnection?.commitText(chosen, 1)
+                    commitSmartPunctOrText(chosen)
                     if (shiftState == ShiftState.ONCE) {
                         shiftState = ShiftState.OFF
                         buildKeyboard()
@@ -899,9 +1009,145 @@ class KeyboardService : InputMethodService() {
                 keysArea.removeAllViews()
                 keysArea.addView(buildExpandedCandidatesPanel(targetHeight))
             }
+            PanelMode.EDIT -> {
+                editSelecting = false
+                keysArea.removeAllViews()
+                keysArea.addView(buildEditPanel(targetHeight))
+            }
         }
         updateTopBarButtons()
         updateCandidates()
+    }
+
+    private fun buildEditPanel(panelHeight: Int): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, panelHeight)
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, 0, 0, dp(4))
+            }
+        }
+        val backBtn = Button(this).apply {
+            text = "✕ 返回键盘"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(0, 0, 0, 0)
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+            setOnClickListener { switchPanel(PanelMode.KEYBOARD) }
+        }
+        lateinit var selectToggle: Button
+        selectToggle = Button(this).apply {
+            text = "选择:关"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(34))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                editSelecting = !editSelecting
+                text = if (editSelecting) "选择:开" else "选择:关"
+                setTextColor(if (editSelecting) palette.textGold else palette.textPrimary)
+                background = if (editSelecting) {
+                    makeKeyBg(palette.activeBg, palette.activePressed)
+                } else {
+                    makeKeyBg(palette.funcBg, palette.funcPressed)
+                }
+            }
+        }
+        header.addView(backBtn)
+        header.addView(selectToggle)
+        wrapper.addView(header)
+
+        fun editBtn(label: String, isAccent: Boolean = false, onClick: () -> Unit): Button = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(if (isAccent) palette.textAccent else palette.textPrimary)
+            background = makeKeyBg(palette.keyBg, palette.keyPressed)
+            setPadding(0, 0, 0, 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(2))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            }
+        }
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        row1.addView(editBtn("行首") { sendNavKey(KeyEvent.KEYCODE_MOVE_HOME) })
+        row1.addView(editBtn("↑", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_UP) })
+        row1.addView(editBtn("行尾") { sendNavKey(KeyEvent.KEYCODE_MOVE_END) })
+        row1.addView(editBtn("全选") {
+            currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+        })
+        wrapper.addView(row1)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        row2.addView(editBtn("←", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT) })
+        row2.addView(editBtn("↓", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_DOWN) })
+        row2.addView(editBtn("→", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
+        row2.addView(editBtn("复制") {
+            currentInputConnection?.performContextMenuAction(android.R.id.copy)
+            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+        })
+        wrapper.addView(row2)
+
+        val row3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        row3.addView(editBtn("剪切") {
+            currentInputConnection?.performContextMenuAction(android.R.id.cut)
+        })
+        row3.addView(editBtn("粘贴") {
+            currentInputConnection?.performContextMenuAction(android.R.id.paste)
+        })
+        row3.addView(editBtn("清空") {
+            val before = readCurrentEditorText()
+            if (before.isNotEmpty()) {
+                lastDeletedText = before
+                replaceCurrentEditorText("")
+            }
+        })
+        row3.addView(backspaceButton().apply {
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(2))
+            }
+        })
+        wrapper.addView(row3)
+        return wrapper
     }
 
     private fun buildExpandedCandidatesPanel(panelHeight: Int): View {
@@ -1265,7 +1511,7 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             includeFontPadding = false
             background = makeKeyBg(palette.keyBg, palette.keyPressed)
-            layoutParams = LinearLayout.LayoutParams(dp(w), dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(w), keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         }
@@ -1295,7 +1541,7 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             includeFontPadding = false
             background = makeKeyBg(palette.keyBg, palette.keyPressed)
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         }
@@ -1451,7 +1697,7 @@ class KeyboardService : InputMethodService() {
         }
         val container = FrameLayout(this).apply {
             background = makeKeyBg(palette.keyBg, palette.keyPressed)
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         }
@@ -1526,7 +1772,7 @@ class KeyboardService : InputMethodService() {
                     minimumHeight = 0
                     gravity = Gravity.CENTER
                     includeFontPadding = false
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                         setMargins(dp(2), dp(3), dp(2), dp(3))
                     }
                     setOnClickListener {
@@ -1580,7 +1826,7 @@ class KeyboardService : InputMethodService() {
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(col)
-            layoutParams = LinearLayout.LayoutParams(-1, dp(156))
+            layoutParams = LinearLayout.LayoutParams(-1, keyH() * 3 + dp(18))
         }
         side.addView(scroll)
     }
@@ -1594,7 +1840,7 @@ class KeyboardService : InputMethodService() {
         // 左侧栏（空闲为常用标点，打字时自动切换为拼音音节筛选）
         val side = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(dp(46), -2)
+            layoutParams = LinearLayout.LayoutParams(keyH(), -2)
         }
         t9SideBar = side
         updateT9SideBar()
@@ -1628,7 +1874,7 @@ class KeyboardService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(dp(52), -2)
         }
         rightCol.addView(backspaceButton().apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         })
@@ -1639,7 +1885,7 @@ class KeyboardService : InputMethodService() {
             isFunc = true,
             textSp = 13f
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
@@ -1670,7 +1916,7 @@ class KeyboardService : InputMethodService() {
                 textSp = 17f,
                 textColor = if (shiftState != ShiftState.OFF) palette.textGold else palette.textPrimary
             ).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                     setMargins(dp(2), dp(3), dp(2), dp(3))
                 }
                 if (shiftState == ShiftState.LOCKED) {
@@ -1693,7 +1939,7 @@ class KeyboardService : InputMethodService() {
             rightCol.addView(sh)
         } else {
             val zeroBtn = keyButton("0", w = 0, isFunc = true, textSp = 16f).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                     setMargins(dp(2), dp(3), dp(2), dp(3))
                 }
                 setOnClickListener {
@@ -1722,7 +1968,7 @@ class KeyboardService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(dp(56), -2)
         }
         leftCol.addView(keyButton("123", w = 0, isFunc = true, textSp = 15f).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
@@ -1734,7 +1980,7 @@ class KeyboardService : InputMethodService() {
             }
         })
         leftCol.addView(keyButton("#@¥", w = 0, isFunc = true, textSp = 14f).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
@@ -1746,7 +1992,7 @@ class KeyboardService : InputMethodService() {
             }
         })
         leftCol.addView(keyButton("ABC", w = 0, isFunc = true, textSp = 14f).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
@@ -1755,7 +2001,7 @@ class KeyboardService : InputMethodService() {
             }
         })
         leftCol.addView(keyButton("😊", w = 0, isFunc = true, textSp = 18f).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
@@ -1803,12 +2049,12 @@ class KeyboardService : InputMethodService() {
 
         val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row3.addView(punctKeyView("，", ",", w = 0).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         })
         row3.addView(punctKeyView("。", ".", w = 0).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         })
@@ -1819,7 +2065,7 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             includeFontPadding = false
             background = makeKeyBg(palette.keyBg, palette.keyPressed)
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         }
@@ -1851,12 +2097,12 @@ class KeyboardService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(dp(64), -2)
         }
         rightCol.addView(backspaceButton().apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         })
         rightCol.addView(keyButton("^_^", w = 0, isFunc = true, textSp = 15f).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
@@ -1865,7 +2111,7 @@ class KeyboardService : InputMethodService() {
             }
         })
         rightCol.addView(keyButton("发送", w = 0, isFunc = true, textSp = 15f).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(98)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH() * 2 + dp(6)).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
@@ -1878,6 +2124,81 @@ class KeyboardService : InputMethodService() {
         keysArea.addView(body, LinearLayout.LayoutParams(-1, -2))
     }
 
+    private fun applyOneHandWrapper() {
+        if (oneHandMode == "off" || keysArea.childCount == 0) return
+        val kbBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 0.84f)
+        }
+        val children = ArrayList<View>(keysArea.childCount)
+        for (i in 0 until keysArea.childCount) children.add(keysArea.getChildAt(i))
+        keysArea.removeAllViews()
+        for (c in children) kbBox.addView(c)
+
+        val sideStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, -1, 0.16f)
+            setPadding(dp(2), dp(4), dp(2), dp(4))
+        }
+        val flipBtn = Button(this).apply {
+            text = if (oneHandMode == "right") "◀" else "▶"
+            isAllCaps = false
+            textSize = 16f
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(0, 0, 0, 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply {
+                setMargins(dp(2), dp(4), dp(2), dp(4))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                oneHandMode = if (oneHandMode == "right") "left" else "right"
+                getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                    .edit().putString("one_hand_mode", oneHandMode).apply()
+                buildKeyboard()
+            }
+        }
+        val fullBtn = Button(this).apply {
+            text = "全宽"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(0, 0, 0, 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply {
+                setMargins(dp(2), dp(4), dp(2), dp(4))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                oneHandMode = "off"
+                getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                    .edit().putString("one_hand_mode", "off").apply()
+                buildKeyboard()
+                updateCandidates()
+            }
+        }
+        sideStrip.addView(flipBtn)
+        sideStrip.addView(fullBtn)
+
+        val hRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (oneHandMode == "right") {
+            hRow.addView(sideStrip)
+            hRow.addView(kbBox)
+        } else {
+            hRow.addView(kbBox)
+            hRow.addView(sideStrip)
+        }
+        keysArea.addView(hRow, LinearLayout.LayoutParams(-1, -2))
+    }
+
     private fun buildKeyboard() {
         stopBackspaceRepeat()
         cancelLongPress()
@@ -1888,6 +2209,7 @@ class KeyboardService : InputMethodService() {
 
         if (!numberMode && !symbolMode && strokeMode) {
             buildStrokeKeyboard()
+            applyOneHandWrapper()
             return
         }
 
@@ -2058,6 +2380,7 @@ class KeyboardService : InputMethodService() {
         bottom.addView(enterBtn)
 
         keysArea.addView(bottom, LinearLayout.LayoutParams(-1, -2))
+        applyOneHandWrapper()
     }
 
     private fun buildFlirtPanel(): View {
@@ -2312,21 +2635,64 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    private fun maybeAutoCapEnglish() {
+        if (!englishMode || isPasswordField || numberMode || symbolMode || shiftState != ShiftState.OFF) return
+        val before = currentInputConnection?.getTextBeforeCursor(3, 0)?.toString().orEmpty()
+        if (before.isEmpty() || before.endsWith("\n") ||
+            before.endsWith(". ") || before.endsWith("! ") || before.endsWith("? ")
+        ) {
+            shiftState = ShiftState.ONCE
+            if (::keysArea.isInitialized && panelMode == PanelMode.KEYBOARD) {
+                buildKeyboard()
+            }
+        }
+    }
+
+    private fun commitSmartPunctOrText(text: String) {
+        val pair = if (!isPasswordField) pairedPunct[text] else null
+        if (pair != null) {
+            commitTextAndClear(pair, trackPrediction = false)
+            sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
+        } else {
+            commitTextAndClear(text, trackPrediction = false)
+        }
+    }
+
     private fun onKey(label: String) {
         when (label) {
             "撩" -> {
                 switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
             }
             "空格" -> {
-                if (hasComposing()) commitPinyin()
-                else {
+                if (hasComposing()) {
+                    commitPinyin()
+                    lastSpaceTapTime = 0L
+                } else {
+                    val now = System.currentTimeMillis()
                     lastCommitted = ""
-                    currentInputConnection?.commitText(" ", 1)
+                    lastDeletedText = ""
+                    val ic = currentInputConnection
+                    val before = ic?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+                    if (englishMode && !isPasswordField && now - lastSpaceTapTime <= 400L &&
+                        before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()
+                    ) {
+                        ic?.deleteSurroundingText(1, 0)
+                        ic?.commitText(". ", 1)
+                        lastSpaceTapTime = 0L
+                        maybeAutoCapEnglish()
+                    } else {
+                        ic?.commitText(" ", 1)
+                        lastSpaceTapTime = now
+                        if (englishMode && (before.endsWith(".") || before.endsWith("!") || before.endsWith("?"))) {
+                            maybeAutoCapEnglish()
+                        }
+                    }
                     updateCandidates()
                 }
             }
             else -> {
                 if (label.isEmpty()) return
+                lastSpaceTapTime = 0L
                 val ch = label[0]
                 val isAsciiLetter = label.length == 1 && (ch in 'a'..'z' || ch in 'A'..'Z')
                 if (shiftState != ShiftState.OFF && isAsciiLetter) {
@@ -2338,8 +2704,9 @@ class KeyboardService : InputMethodService() {
                     }
                 } else if (englishMode || !isAsciiLetter) {
                     if (hasComposing()) commitPinyin()
-                    commitTextAndClear(label, trackPrediction = false)
+                    commitSmartPunctOrText(label)
                 } else {
+                    lastDeletedText = ""
                     val lower = ch.lowercaseChar()
                     composing.append(lower)
                     sessionPinyin.append(lower)
@@ -2369,6 +2736,7 @@ class KeyboardService : InputMethodService() {
         composing.clear()
         sessionPinyin.clear()
         t9LockedSyl = ""
+        lastDeletedText = ""
         lastCommitted = if (trackPrediction && !isPasswordField) text else ""
         if (panelMode == PanelMode.CANDIDATES) {
             panelMode = PanelMode.KEYBOARD
@@ -2442,6 +2810,7 @@ class KeyboardService : InputMethodService() {
                 PanelMode.FLIRT -> "💘 聊骚模式：点下方弹药，或点 ✕ 返回"
                 PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
                 PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「撩」回话"
+                PanelMode.EDIT -> "✂️ 编辑模式：方向键移光标，点「选择」框选"
                 PanelMode.CANDIDATES -> null
                 PanelMode.KEYBOARD -> null
             }
@@ -2457,7 +2826,19 @@ class KeyboardService : InputMethodService() {
                 return
             }
 
-            // 键盘空闲态：提供布局切换（26键 / 9键 / 笔画）+ 模糊音开关 + 联想/常用字
+            // 误删撤销按钮（最优先展示）
+            if (lastDeletedText.isNotEmpty()) {
+                val preview = if (lastDeletedText.length > 8) "${lastDeletedText.take(8)}…" else lastDeletedText
+                candidateBar.addView(
+                    candButton("↩ 撤销「$preview」", textColor = palette.textPink) {
+                        val restore = lastDeletedText
+                        lastDeletedText = ""
+                        commitTextAndClear(restore, trackPrediction = false)
+                    }.apply { textSize = 13f }
+                )
+            }
+
+            // 键盘空闲态：提供布局切换（26键 / 9键 / 笔画）+ 编辑 + 单手 + 模糊音 + 联想/常用字
             if (inputLayout != InputLayout.QWERTY) {
                 candidateBar.addView(
                     candButton("26键", textColor = palette.textAccent) {
@@ -2479,6 +2860,23 @@ class KeyboardService : InputMethodService() {
                     }.apply { textSize = 12f }
                 )
             }
+            candidateBar.addView(
+                candButton("编辑", textColor = palette.textPrimary) {
+                    switchPanel(PanelMode.EDIT)
+                }.apply { textSize = 12f }
+            )
+            candidateBar.addView(
+                candButton(
+                    label = if (oneHandMode == "off") "单手" else "全宽",
+                    textColor = if (oneHandMode != "off") palette.textGold else palette.textHint
+                ) {
+                    oneHandMode = if (oneHandMode == "off") "right" else "off"
+                    getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                        .edit().putString("one_hand_mode", oneHandMode).apply()
+                    buildKeyboard()
+                    updateCandidates()
+                }.apply { textSize = 12f }
+            )
 
             if (!strokeMode) {
                 val fuzzyOn = engine.fuzzyPinyin
@@ -2600,13 +2998,20 @@ class KeyboardService : InputMethodService() {
         lastCommitted = ""
         lastContext = ""
 
-        // 同步设置页偏好（主题、模糊音、默认布局、快捷短语）
+        // 同步设置页偏好（主题、键高、单手模式、模糊音、默认布局、快捷短语）
         val newPalette = ThemeColors.resolvePalette(this)
         val themeChanged = newPalette != palette
         palette = newPalette
         quickPhrases = QuickPhrases.load(this)
 
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        val newHeight = prefs.getString("key_height", "normal") ?: "normal"
+        val newOneHand = prefs.getString("one_hand_mode", "off") ?: "off"
+        val sizingChanged = (newHeight != keyHeightMode) || (newOneHand != oneHandMode)
+        keyHeightMode = newHeight
+        oneHandMode = newOneHand
+        lastDeletedText = ""
+        lastSpaceTapTime = 0L
         engine.fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)
         val savedLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
@@ -2665,6 +3070,7 @@ class KeyboardService : InputMethodService() {
         }
 
         val needRebuild = themeChanged ||
+            sizingChanged ||
             panelMode != PanelMode.KEYBOARD ||
             prevLayout != inputLayout ||
             prevNumber != numberMode ||
@@ -2677,6 +3083,9 @@ class KeyboardService : InputMethodService() {
         if (needRebuild && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
             buildKeyboard()
+        }
+        if (englishMode && !isPasswordField && !numberMode && !symbolMode) {
+            maybeAutoCapEnglish()
         }
         updateTopBarButtons()
         updateCandidates()
