@@ -46,6 +46,7 @@ class SettingsActivity : Activity() {
     private var selectedPersona: String = "default"
     private lateinit var personaBtns: Map<String, Button>
     private lateinit var fuzzySwitch: Switch
+    private lateinit var hapticSwitch: Switch
     private var selectedLayout: String = "qwerty"
     private lateinit var layoutBtns: Map<String, Button>
     private var selectedTheme: String = "system"
@@ -65,6 +66,7 @@ class SettingsActivity : Activity() {
         selectedPersona = cfg.persona
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
+        val hapticEnabled = prefs.getBoolean("haptic_enabled", true)
         selectedLayout = prefs.getString("input_layout", null)
             ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
         selectedTheme = prefs.getString("theme_mode", "system") ?: "system"
@@ -294,6 +296,23 @@ class SettingsActivity : Activity() {
         }
         fuzzyRow.addView(fuzzySwitch)
         imeCard.addView(fuzzyRow)
+
+        val hapticRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        hapticRow.addView(TextView(this).apply {
+            text = "按键震动反馈"
+            textSize = 14f
+            setTextColor(0xFFEFEFEF.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        hapticSwitch = Switch(this).apply {
+            isChecked = hapticEnabled
+        }
+        hapticRow.addView(hapticSwitch)
+        imeCard.addView(hapticRow)
 
         imeCard.addView(fieldLabel("默认键盘布局"))
         val layoutRow = LinearLayout(this).apply {
@@ -651,6 +670,7 @@ class SettingsActivity : Activity() {
         getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
             .edit()
             .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
+            .putBoolean("haptic_enabled", hapticSwitch.isChecked)
             .putString("input_layout", selectedLayout)
             .putBoolean("layout_t9", selectedLayout == "t9")
             .putString("theme_mode", selectedTheme)
@@ -706,6 +726,7 @@ class SettingsActivity : Activity() {
                             is String -> editor.putString(k, v)
                         }
                     }
+                    editor.putLong("backup_restored_at", System.currentTimeMillis())
                     editor.apply()
                     Toast.makeText(this, "✅ 配置与词库已恢复", Toast.LENGTH_SHORT).show()
                     recreate()

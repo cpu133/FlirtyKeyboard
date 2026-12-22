@@ -283,9 +283,11 @@ class PinyinEngine(
 
     private fun loadUserDict() {
         try {
-            val raw = prefs.getString("user_freq_json", null) ?: return
-            val root = JSONObject(raw)
+            val raw = prefs.getString("user_freq_json", null)
             synchronized(userFreq) {
+                userFreq.clear()
+                if (raw.isNullOrBlank()) return
+                val root = JSONObject(raw)
                 for (py in root.keys()) {
                     val inner = root.getJSONObject(py)
                     val map = HashMap<String, Int>()
@@ -297,6 +299,39 @@ class PinyinEngine(
             }
         } catch (_: Throwable) {
         }
+    }
+
+    /** 导入备份后热重载个人自学习词频。 */
+    fun reloadUserDict() {
+        loadUserDict()
+    }
+
+    /** 长按候选词时，从个人词频中移除误学词条。 */
+    fun removeUserWord(pinyin: String, word: String): Boolean {
+        val key = pinyin.lowercase().trim()
+        var removed = false
+        synchronized(userFreq) {
+            if (key.isNotEmpty()) {
+                val map = userFreq[key]
+                if (map != null && map.remove(word) != null) {
+                    if (map.isEmpty()) userFreq.remove(key)
+                    removed = true
+                }
+            }
+            // 若在 9 键或分段场景未精确命中 key，兜底按 word 清理
+            if (!removed) {
+                val it = userFreq.entries.iterator()
+                while (it.hasNext()) {
+                    val entry = it.next()
+                    if (entry.value.remove(word) != null) {
+                        if (entry.value.isEmpty()) it.remove()
+                        removed = true
+                    }
+                }
+            }
+        }
+        if (removed) saveUserDictAsync()
+        return removed
     }
 
     private fun saveUserDictAsync() {
@@ -505,8 +540,11 @@ class PinyinEngine(
                 for (e in engExact) addCand(e, n)
             }
         } else {
-            // 非完整拼音（如 ok / wifi / github / nh）：英文精确 > 英文前缀 > 中文缩写
+            // 非完整拼音（如 ok / wifi / github / nihoa / mihao）：
+            // 先尝试智能拼写纠错（相邻颠倒 / QWERTY 邻键误触），再给英文精确/前缀
+            val corrected = correctTypoCandidates(lower)
             for (e in engExact) addCand(e, n)
+            for (c in corrected) addCand(c, n)
             for (e in engPrefix) addCand(e, n)
         }
 
@@ -605,6 +643,64 @@ class PinyinEngine(
                     if (out.size >= 6) return out.toList()
                 }
             }
+        }
+        return out.toList()
+    }
+
+    /** QWERTY 邻键映射表，用于盲打单键误触纠错（如 mihao -> nihao）。 */
+    private val qwertyNeighbors: Map<Char, String> = mapOf(
+        'q' to "wa", 'w' to "qeas", 'e' to "wrds", 'r' to "etdf", 't' to "ryfg",
+        'y' to "tugh", 'u' to "yihj", 'i' to "uojk", 'o' to "ipkl", 'p' to "ol",
+        'a' to "qwsz", 's' to "awedxz", 'd' to "serfcx", 'f' to "drtgvc", 'g' to "ftyhbv",
+        'h' to "gyujnb", 'j' to "huikmn", 'k' to "jiolm", 'l' to "kop",
+        'z' to "asx", 'x' to "zsdc", 'c' to "xdfv", 'v' to "cfgb", 'b' to "vghn",
+        'n' to "bhjm", 'm' to "njk"
+    )
+
+    /**
+     * 智能拼写纠错（仅在输入无法正常切分音节时触发）：
+     * 1. 相邻两字母颠倒（如 nihoa -> nihao、womne -> women、xihuna -> xihuan）
+     * 2. QWERTY 邻键单字误触（如 mihao -> nihao、xihyan -> xihuan）
+     */
+    private fun correctTypoCandidates(lower: String): List<String> {
+        val n = lower.length
+        if (n !in 2..12) return emptyList()
+        val out = LinkedHashSet<String>()
+
+        fun tryFixed(fixed: String) {
+            words[fixed]?.take(2)?.forEach { out.add(it) }
+            if (out.size < 4) {
+                buildBestSentence(fixed)?.let { out.add(it) }
+            }
+            if (out.size < 4 && fixed.length <= 6) {
+                dict[fixed]?.take(2)?.forEach { out.add(it.toString()) }
+            }
+        }
+
+        // 1. 相邻字母交换（O(n)）
+        val arr = lower.toCharArray()
+        for (i in 0 until n - 1) {
+            if (arr[i] == arr[i + 1]) continue
+            val tmp = arr[i]; arr[i] = arr[i + 1]; arr[i + 1] = tmp
+            tryFixed(String(arr))
+            arr[i + 1] = arr[i]; arr[i] = tmp
+            if (out.size >= 4) return out.toList()
+        }
+
+        // 2. QWERTY 邻键替换（最多 1 处误触）
+        for (i in 0 until n) {
+            val orig = arr[i]
+            val neighbors = qwertyNeighbors[orig] ?: continue
+            for (nb in neighbors) {
+                arr[i] = nb
+                val fixed = String(arr)
+                words[fixed]?.take(2)?.forEach { out.add(it) }
+                if (out.size >= 4) {
+                    arr[i] = orig
+                    return out.toList()
+                }
+            }
+            arr[i] = orig
         }
         return out.toList()
     }

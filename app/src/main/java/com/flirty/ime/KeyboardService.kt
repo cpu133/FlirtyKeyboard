@@ -78,6 +78,9 @@ class KeyboardService : InputMethodService() {
     private var palette: KeyboardPalette = ThemeColors.DARK
     private var keyHeightMode: String = "normal"
     private var oneHandMode: String = "off"
+    private var hapticEnabled: Boolean = true
+    private var lastBackupRestoredAt: Long = 0L
+    private val recentEmojis = ArrayDeque<String>()
     private var isPasswordField = false
     private var savedNormalEnglishMode = false
     private var autoForcedMode = false
@@ -134,6 +137,9 @@ class KeyboardService : InputMethodService() {
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         keyHeightMode = prefs.getString("key_height", "normal") ?: "normal"
         oneHandMode = prefs.getString("one_hand_mode", "off") ?: "off"
+        hapticEnabled = prefs.getBoolean("haptic_enabled", true)
+        lastBackupRestoredAt = prefs.getLong("backup_restored_at", 0L)
+        loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
         inputLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
             prefs.getBoolean("layout_t9", false)
@@ -158,6 +164,32 @@ class KeyboardService : InputMethodService() {
             captureCurrentClipboard()
         } catch (_: Throwable) {
         }
+    }
+
+    private fun vibrate(v: View, type: Int = HapticFeedbackConstants.KEYBOARD_TAP) {
+        if (hapticEnabled) {
+            v.performHapticFeedback(type)
+        }
+    }
+
+    private fun loadRecentEmojis(raw: String) {
+        recentEmojis.clear()
+        if (raw.isBlank()) return
+        for (item in raw.split("\u001F")) {
+            if (item.isNotEmpty() && item !in recentEmojis) recentEmojis.addLast(item)
+            if (recentEmojis.size >= 14) break
+        }
+    }
+
+    private fun recordRecentEmoji(emoji: String) {
+        if (emoji.isBlank()) return
+        recentEmojis.remove(emoji)
+        recentEmojis.addFirst(emoji)
+        while (recentEmojis.size > 14) recentEmojis.removeLast()
+        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString("recent_emojis", recentEmojis.joinToString("\u001F"))
+            .apply()
     }
 
     private fun recordClipboardText(text: String) {
@@ -200,7 +232,7 @@ class KeyboardService : InputMethodService() {
             setMargins(dp(2), 0, dp(2), 0)
         }
         setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            vibrate(this)
             onClick()
         }
     }
@@ -435,7 +467,7 @@ class KeyboardService : InputMethodService() {
         }
         layoutParams = p
         setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            vibrate(this)
             try {
                 onKey(label)
             } catch (e: Throwable) {
@@ -481,7 +513,7 @@ class KeyboardService : InputMethodService() {
                             swiped = true
                             stopBackspaceRepeat()
                             lastSwipeX = event.rawX
-                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            vibrate(v, HapticFeedbackConstants.LONG_PRESS)
                             val chunk = deleteWordChunkBeforeCursor()
                             if (chunk.isNotEmpty()) swipeBuffer.insert(0, chunk)
                         } else if (swiped) {
@@ -812,7 +844,7 @@ class KeyboardService : InputMethodService() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    vibrate(v)
                     downRawX = event.rawX
                     downRawY = event.rawY
                     lastRawX = event.rawX
@@ -826,7 +858,7 @@ class KeyboardService : InputMethodService() {
                         popupShown = true
                         popupDragged = false
                         popupOpenRawX = lastRawX
-                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        vibrate(v, HapticFeedbackConstants.LONG_PRESS)
                         showKeyPopup(v, optionsProvider(), defaultIndex)
                     }
                     longPressRunnable = r
@@ -1084,7 +1116,7 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(dp(84), dp(34))
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 editSelecting = !editSelecting
                 text = if (editSelecting) "选择:开" else "选择:关"
                 setTextColor(if (editSelecting) palette.textGold else palette.textPrimary)
@@ -1116,7 +1148,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(2), dp(2), dp(2))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 onClick()
             }
         }
@@ -1225,7 +1257,7 @@ class KeyboardService : InputMethodService() {
                         setMargins(0, dp(2), 0, dp(2))
                     }
                     setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        vibrate(this)
                         commitTextAndClear(phrase, trackPrediction = false)
                         switchPanel(PanelMode.KEYBOARD)
                     }
@@ -1270,7 +1302,7 @@ class KeyboardService : InputMethodService() {
                             setMargins(dp(2), dp(2), dp(2), dp(2))
                         }
                         setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            vibrate(this)
                             if (strokeMode) {
                                 commitTextAndClear(cand.text, trackPrediction = true)
                                 switchPanel(PanelMode.KEYBOARD)
@@ -1282,6 +1314,20 @@ class KeyboardService : InputMethodService() {
                                     switchPanel(PanelMode.CANDIDATES)
                                 }
                             }
+                        }
+                        setOnLongClickListener {
+                            if (!strokeMode) {
+                                vibrate(this, HapticFeedbackConstants.LONG_PRESS)
+                                val py = if (t9Mode) "" else composing.toString()
+                                val removed = engine.removeUserWord(py, cand.text)
+                                Toast.makeText(
+                                    this@KeyboardService,
+                                    if (removed) "已从常用词移除「${cand.text}」" else "「${cand.text}」为系统词库词条",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (removed) switchPanel(PanelMode.CANDIDATES)
+                            }
+                            true
                         }
                     }
                     row.addView(cell)
@@ -1340,6 +1386,37 @@ class KeyboardService : InputMethodService() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), 0, dp(4), dp(6))
         }
+        if (recentEmojis.isNotEmpty()) {
+            col.addView(sectionLabel("🕒 最近使用"))
+            for (chunk in recentEmojis.toList().chunked(7)) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                for (emoji in chunk) {
+                    val cell = TextView(this).apply {
+                        text = emoji
+                        textSize = if (emoji.length <= 2) 22f else 12f
+                        setTextColor(palette.textPrimary)
+                        gravity = Gravity.CENTER
+                        includeFontPadding = false
+                        maxLines = 1
+                        background = makeKeyBg(0x00000000, palette.funcPressed)
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                        setOnClickListener {
+                            vibrate(this)
+                            recordRecentEmoji(emoji)
+                            currentInputConnection?.commitText(emoji, 1)
+                        }
+                    }
+                    row.addView(cell)
+                }
+                repeat(7 - chunk.size) {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, dp(40), 1f))
+                }
+                col.addView(row, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
         for ((catName, emojis) in EmojiBank.emojiCategories) {
             col.addView(sectionLabel("✨ $catName"))
             for (chunk in emojis.chunked(7)) {
@@ -1356,7 +1433,8 @@ class KeyboardService : InputMethodService() {
                         background = makeKeyBg(0x00000000, palette.funcPressed)
                         layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                         setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            vibrate(this)
+                            recordRecentEmoji(emoji)
                             currentInputConnection?.commitText(emoji, 1)
                         }
                     }
@@ -1387,7 +1465,8 @@ class KeyboardService : InputMethodService() {
                         setMargins(dp(2), dp(2), dp(2), dp(2))
                     }
                     setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        vibrate(this)
+                        recordRecentEmoji(kao)
                         currentInputConnection?.commitText(kao, 1)
                     }
                 }
@@ -1488,7 +1567,7 @@ class KeyboardService : InputMethodService() {
                         setMargins(0, 0, dp(4), 0)
                     }
                     setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        vibrate(this)
                         commitTextAndClear(item)
                     }
                 }
@@ -1589,7 +1668,7 @@ class KeyboardService : InputMethodService() {
                             draggingCursor = true
                             lastCursorX = event.rawX
                             btn.text = "◀ 光标 ▶"
-                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            vibrate(v)
                         }
                         if (draggingCursor) {
                             var dx = event.rawX - lastCursorX
@@ -1798,7 +1877,7 @@ class KeyboardService : InputMethodService() {
                         setMargins(dp(2), dp(3), dp(2), dp(3))
                     }
                     setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        vibrate(this)
                         cancelMultiTap(commit = true)
                         if (hasComposing()) commitPinyin()
                         commitTextAndClear(p, trackPrediction = false)
@@ -1837,7 +1916,7 @@ class KeyboardService : InputMethodService() {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 }
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    vibrate(this)
                     t9LockedSyl = if (t9LockedSyl == syl) "" else syl
                     updateT9SideBar()
                     updateCandidates()
@@ -1911,7 +1990,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 cancelMultiTap(commit = false)
                 if (hasComposing()) {
                     composing.clear()
@@ -1965,7 +2044,7 @@ class KeyboardService : InputMethodService() {
                     setMargins(dp(2), dp(3), dp(2), dp(3))
                 }
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    vibrate(this)
                     if (hasComposing()) commitPinyin()
                     commitTextAndClear("0", trackPrediction = false)
                 }
@@ -1994,7 +2073,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 if (hasComposing()) commitPinyin()
                 numberMode = true
                 symbolMode = false
@@ -2006,7 +2085,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 if (hasComposing()) commitPinyin()
                 symbolMode = true
                 numberMode = false
@@ -2018,7 +2097,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 switchInputLayout(InputLayout.QWERTY, enableEnglish = true)
             }
         })
@@ -2027,7 +2106,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 switchPanel(PanelMode.EMOJI)
             }
         })
@@ -2050,7 +2129,7 @@ class KeyboardService : InputMethodService() {
             textSp = 22f
         ).apply {
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 composing.append(code)
                 syncComposingToEditor()
                 updateCandidates()
@@ -2128,7 +2207,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 switchPanel(PanelMode.EMOJI)
             }
         })
@@ -2137,7 +2216,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 handleEnter()
             }
         })
@@ -2176,7 +2255,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(4), dp(2), dp(4))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 oneHandMode = if (oneHandMode == "right") "left" else "right"
                 getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
                     .edit().putString("one_hand_mode", oneHandMode).apply()
@@ -2196,7 +2275,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(4), dp(2), dp(4))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 oneHandMode = "off"
                 getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
                     .edit().putString("one_hand_mode", "off").apply()
@@ -2502,7 +2581,7 @@ class KeyboardService : InputMethodService() {
                     setMargins(dp(2), 0, dp(2), 0)
                 }
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    vibrate(this)
                     currentPersona = key
                     AiClient.setPersona(this@KeyboardService, key)
                     refreshPersonaPills()
@@ -2536,7 +2615,7 @@ class KeyboardService : InputMethodService() {
                         setMargins(0, dp(2), 0, dp(2))
                     }
                     setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        vibrate(this)
                         if (replaceEditor) {
                             replaceCurrentEditorText(text)
                         } else {
@@ -2732,7 +2811,7 @@ class KeyboardService : InputMethodService() {
                 setMargins(0, 0, 0, dp(4))
             }
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                vibrate(this)
                 openScreenCapture()
             }
         }
@@ -3127,7 +3206,18 @@ class KeyboardService : InputMethodService() {
                 engine.candidatesWithSpan(composing.toString())
             }
             for (c in cands) {
-                candidateBar.addView(candButton(c.text) { selectCandidate(c) })
+                candidateBar.addView(
+                    candButton(c.text, onLongClick = {
+                        val py = if (t9Mode) "" else composing.toString()
+                        val removed = engine.removeUserWord(py, c.text)
+                        Toast.makeText(
+                            this,
+                            if (removed) "已从常用词移除「${c.text}」" else "「${c.text}」为系统词库词条",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (removed) updateCandidates()
+                    }) { selectCandidate(c) }
+                )
             }
         }
         candidateScroll.post { candidateScroll.scrollTo(0, 0) }
@@ -3136,6 +3226,7 @@ class KeyboardService : InputMethodService() {
     private fun candButton(
         label: String,
         textColor: Int = palette.textPrimary,
+        onLongClick: (() -> Unit)? = null,
         click: () -> Unit
     ) = Button(this).apply {
         text = label
@@ -3152,6 +3243,13 @@ class KeyboardService : InputMethodService() {
         setPadding(dp(10), 0, dp(10), 0)
         layoutParams = LinearLayout.LayoutParams(-2, -1)
         setOnClickListener { click() }
+        if (onLongClick != null) {
+            setOnLongClickListener {
+                vibrate(this, HapticFeedbackConstants.LONG_PRESS)
+                onLongClick()
+                true
+            }
+        }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -3179,6 +3277,13 @@ class KeyboardService : InputMethodService() {
         val sizingChanged = (newHeight != keyHeightMode) || (newOneHand != oneHandMode)
         keyHeightMode = newHeight
         oneHandMode = newOneHand
+        hapticEnabled = prefs.getBoolean("haptic_enabled", true)
+        val restoredAt = prefs.getLong("backup_restored_at", 0L)
+        if (restoredAt != lastBackupRestoredAt) {
+            lastBackupRestoredAt = restoredAt
+            engine.reloadUserDict()
+            loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
+        }
         lastDeletedText = ""
         lastSpaceTapTime = 0L
         engine.fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)

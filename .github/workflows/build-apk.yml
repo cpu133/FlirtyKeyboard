@@ -3,6 +3,10 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'gen_dict.py'
+      - '**/*.md'
   workflow_dispatch:
 
 jobs:
