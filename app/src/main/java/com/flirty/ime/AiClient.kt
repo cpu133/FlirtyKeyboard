@@ -558,6 +558,9 @@ object ScreenReplyBus {
     @Volatile
     var onUpdate: (() -> Unit)? = null
 
+    @Volatile
+    var onRequestShowKeyboard: (() -> Unit)? = null
+
     fun clearAll() {
         busy = false
         statusText = ""
@@ -571,5 +574,9 @@ object ScreenReplyBus {
 
     fun notifyUpdated() {
         onUpdate?.invoke()
+    }
+
+    fun requestReopenKeyboard() {
+        onRequestShowKeyboard?.invoke()
     }
 }

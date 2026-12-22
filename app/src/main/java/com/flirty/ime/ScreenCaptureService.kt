@@ -263,6 +263,7 @@ class ScreenCaptureService : Service() {
     private fun sendToVisionModel(base64Jpeg: String) {
         ScreenReplyBus.statusText = "🤖 已截屏，AI 正在识图思考中…"
         ScreenReplyBus.notifyUpdated()
+        ScreenReplyBus.requestReopenKeyboard()
         Toast.makeText(this, "📸 已截屏，AI 识图思考中…", Toast.LENGTH_SHORT).show()
         val cfg = AiClient.loadConfig(this)
         Thread {

@@ -190,6 +190,24 @@ class KeyboardService : InputMethodService() {
                 }
             }
         }
+        ScreenReplyBus.onRequestShowKeyboard = {
+            val reopen = Runnable {
+                if (ScreenReplyBus.autoOpenFlirt && !isPasswordField && ::keysArea.isInitialized) {
+                    flirtTab = FlirtTab.REPLY
+                    switchPanel(PanelMode.FLIRT)
+                }
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        requestShowSelf(0)
+                    } else {
+                        showWindow(true)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            mainHandler.postDelayed(reopen, 280L)
+            mainHandler.postDelayed(reopen, 650L)
+        }
         try {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             val listener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -411,7 +429,6 @@ class KeyboardService : InputMethodService() {
                 )
             }
             startActivity(intent)
-            requestHideSelf(0)
         } catch (e: Throwable) {
             logError("openImagePicker", e)
             Toast.makeText(this, "无法打开相册: ${e.message ?: e}", Toast.LENGTH_SHORT).show()
@@ -3140,6 +3157,83 @@ class KeyboardService : InputMethodService() {
             FlirtTab.PHRASES -> buildFlirtPhrasesTab(cfg)
         }
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // 3. 底部固定快捷编辑栏：无需退出「撩」面板即可移动光标、编辑、清空、退格（支持长按连删）或发送
+        val bottomEditRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, dp(32)).apply {
+                setMargins(0, dp(3), 0, 0)
+            }
+        }
+        fun miniBarBtn(
+            label: String,
+            weight: Float = 1f,
+            color: Int = palette.textPrimary,
+            bg: Int = palette.funcBg,
+            pressed: Int = palette.funcPressed,
+            onClick: (() -> Unit)? = null
+        ): Button = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 12.5f
+            includeFontPadding = false
+            setTextColor(color)
+            background = makeKeyBg(bg, pressed)
+            setPadding(dp(2), 0, dp(2), 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, dp(30), weight).apply {
+                setMargins(dp(1), 0, dp(1), 0)
+            }
+            if (onClick != null) {
+                setOnClickListener {
+                    vibrate(this)
+                    onClick()
+                }
+            }
+        }
+        bottomEditRow.addView(miniBarBtn("←", weight = 0.7f) { sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT) })
+        bottomEditRow.addView(miniBarBtn("→", weight = 0.7f) { sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
+        bottomEditRow.addView(miniBarBtn("✂️编辑", weight = 1.0f) { switchPanel(PanelMode.EDIT) })
+        bottomEditRow.addView(miniBarBtn("🗑清空", weight = 1.0f, color = palette.textHint) {
+            val before = readCurrentEditorText()
+            if (before.isNotEmpty()) {
+                lastDeletedText = before
+                replaceCurrentEditorText("")
+                Toast.makeText(this@KeyboardService, "已清空输入框", Toast.LENGTH_SHORT).show()
+            }
+        })
+        val delBtn = miniBarBtn("⌫", weight = 1.0f, color = palette.textPink).apply {
+            setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        vibrate(v)
+                        performBackspace()
+                        startBackspaceRepeat()
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        stopBackspaceRepeat()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        bottomEditRow.addView(delBtn)
+        bottomEditRow.addView(
+            miniBarBtn(
+                "⏎发送",
+                weight = 1.1f,
+                color = palette.textGold,
+                bg = palette.activeBg,
+                pressed = palette.activePressed
+            ) { handleEnter() }
+        )
+        root.addView(bottomEditRow)
         return root
     }
 
@@ -4646,6 +4740,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onDestroy() {
         ScreenReplyBus.onUpdate = null
+        ScreenReplyBus.onRequestShowKeyboard = null
         stopVoiceRecognition()
         stopBackspaceRepeat()
         cancelLongPress()

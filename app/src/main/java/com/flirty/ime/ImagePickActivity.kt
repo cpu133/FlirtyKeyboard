@@ -52,6 +52,7 @@ class ImagePickActivity : Activity() {
         }
         finishAndRemoveTask()
         overridePendingTransition(0, 0)
+        ScreenReplyBus.requestReopenKeyboard()
     }
 
     private fun processPickedImage(uri: Uri) {
