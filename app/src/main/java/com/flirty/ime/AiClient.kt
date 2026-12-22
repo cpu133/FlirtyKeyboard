@@ -239,6 +239,38 @@ object AiClient {
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "翻译结果解析为空"
     }
 
+    /** 截屏识图生成 3 条不同风格的回复候选（OpenAI Vision 多模态格式）。 */
+    fun generateRepliesFromImage(
+        cfg: AiConfig,
+        base64Jpeg: String
+    ): Pair<List<Pair<String, String>>, String?> {
+        val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val role = personaPrompt(cfg.persona)
+        val prompt = """
+            这是一张手机聊天截屏。请结合上下文，重点针对对方（通常在左侧气泡）最新发来的消息，按以下要求回复：
+            $role。
+            请按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，给出 3 条不同风格的中文回复，每条不超过 30 字，自然像真人微信聊天，不要解释、不要加引号、不要序号。
+            严格按以下 3 行格式输出：
+            温柔|回复内容
+            幽默|回复内容
+            直球|回复内容
+        """.trimIndent()
+        val contentArr = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", prompt))
+            .put(
+                JSONObject()
+                    .put("type", "image_url")
+                    .put(
+                        "image_url",
+                        JSONObject().put("url", "data:image/jpeg;base64,$base64Jpeg")
+                    )
+            )
+        val (raw, err) = callChatContent(cfg, contentArr, maxTokens = 900)
+        if (raw == null) return emptyList<Pair<String, String>>() to err
+        val parsed = parseThreeOptions(raw, listOf("温柔", "幽默", "直球"))
+        return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 识图返回解析为空"
+    }
+
     /** 测试 AI 连接是否正常。 */
     fun testConnection(cfg: AiConfig): Pair<Boolean, String> {
         if (!cfg.isConfigured()) return false to "请先填写服务器地址和 API Key"
@@ -280,6 +312,12 @@ object AiClient {
         cfg: AiConfig,
         prompt: String,
         maxTokens: Int
+    ): Pair<String?, String?> = callChatContent(cfg, prompt, maxTokens)
+
+    private fun callChatContent(
+        cfg: AiConfig,
+        messageContent: Any,
+        maxTokens: Int
     ): Pair<String?, String?> {
         val urlStr = cfg.resolvedUrl()
         if (urlStr.isEmpty()) return null to "服务器地址为空"
@@ -294,7 +332,7 @@ object AiClient {
                     JSONArray().put(
                         JSONObject().apply {
                             put("role", "user")
-                            put("content", prompt)
+                            put("content", messageContent)
                         }
                     )
                 )
@@ -313,6 +351,9 @@ object AiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
+                if (messageContent is JSONArray && (code == 400 || code == 422)) {
+                    return null to "当前模型可能不支持图片输入 (HTTP $code)，请在设置中切换视觉模型"
+                }
                 return null to "AI 请求失败 (HTTP $code)"
             }
             val root = JSONObject(bodyText)
@@ -326,7 +367,7 @@ object AiClient {
             } else {
                 // 思考型模型可能把 token 全花在推理上导致正文为空：放宽上限重试一次
                 if (maxTokens < 1600) {
-                    return callChat(cfg, prompt, maxTokens = 1600)
+                    return callChatContent(cfg, messageContent, maxTokens = 1600)
                 }
                 null to "AI 返回为空（思考耗尽），再点一次或调低温度"
             }
@@ -335,5 +376,24 @@ object AiClient {
         } finally {
             conn?.disconnect()
         }
+    }
+}
+
+/** 截屏识图结果总线：连接 ScreenCaptureService 与 KeyboardService。 */
+object ScreenReplyBus {
+    @Volatile
+    var busy: Boolean = false
+
+    @Volatile
+    var latestReplies: List<Pair<String, String>> = emptyList()
+
+    @Volatile
+    var latestError: String? = null
+
+    @Volatile
+    var onUpdate: (() -> Unit)? = null
+
+    fun notifyUpdated() {
+        onUpdate?.invoke()
     }
 }

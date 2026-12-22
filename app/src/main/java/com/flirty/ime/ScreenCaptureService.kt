@@ -1,0 +1,258 @@
+package com.flirty.ime
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Base64
+import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 单次截屏前台服务（兼容 Android 14+ mediaProjection 前台服务要求）：
+ * 抓取当前屏幕 1 帧 -> 缩放到 720p JPEG Base64 -> 释放投影资源 -> 调用多模态大模型生成 3 条回复。
+ */
+class ScreenCaptureService : Service() {
+
+    companion object {
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        private const val CHANNEL_ID = "flirty_screen_capture"
+        private const val NOTIF_ID = 3001
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private val captured = AtomicBoolean(false)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startCaptureForeground()
+
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+        @Suppress("DEPRECATION")
+        val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+
+        if (resultCode == 0 || resultData == null) {
+            finishWithError("截屏授权数据无效")
+            return START_NOT_STICKY
+        }
+
+        ScreenReplyBus.busy = true
+        ScreenReplyBus.latestError = null
+        ScreenReplyBus.notifyUpdated()
+
+        // 延迟 300ms 等待系统授权弹窗和键盘完全收起后再截屏
+        mainHandler.postDelayed({
+            startSingleFrameCapture(resultCode, resultData)
+        }, 300L)
+
+        return START_NOT_STICKY
+    }
+
+    private fun startCaptureForeground() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "截屏识图回复",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "用于单次截屏发给 AI 生成回复"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+
+        val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }.apply {
+            setContentTitle("撩撩输入法正在截屏识图…")
+            setContentText("截屏完成后会自动关闭")
+            setSmallIcon(R.drawable.ic_launcher)
+            setOngoing(true)
+        }.build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun startSingleFrameCapture(resultCode: Int, resultData: Intent) {
+        try {
+            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val mp = mgr.getMediaProjection(resultCode, resultData)
+            if (mp == null) {
+                finishWithError("无法获取截屏会话")
+                return
+            }
+            projection = mp
+            // Android 14+ 要求在 createVirtualDisplay 前必须注册 Callback
+            mp.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    releaseCaptureResources()
+                }
+            }, mainHandler)
+
+            val dm = resources.displayMetrics
+            val maxW = 720
+            val scale = if (dm.widthPixels > maxW) maxW.toFloat() / dm.widthPixels else 1f
+            val w = (dm.widthPixels * scale).toInt().coerceAtLeast(320)
+            val h = (dm.heightPixels * scale).toInt().coerceAtLeast(480)
+
+            val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            captured.set(false)
+
+            reader.setOnImageAvailableListener({ r ->
+                if (!captured.compareAndSet(false, true)) return@setOnImageAvailableListener
+                val image = try {
+                    r.acquireLatestImage()
+                } catch (_: Throwable) {
+                    null
+                }
+                if (image == null) {
+                    captured.set(false)
+                    return@setOnImageAvailableListener
+                }
+                val base64Jpeg = try {
+                    val plane = image.planes[0]
+                    val buffer = plane.buffer
+                    val pixelStride = plane.pixelStride
+                    val rowStride = plane.rowStride
+                    val rowPadding = rowStride - pixelStride * w
+                    val rawBmp = Bitmap.createBitmap(
+                        w + rowPadding / pixelStride,
+                        h,
+                        Bitmap.Config.ARGB_8888
+                    )
+                    rawBmp.copyPixelsFromBuffer(buffer)
+                    val cropped = Bitmap.createBitmap(rawBmp, 0, 0, w, h)
+                    if (cropped !== rawBmp) rawBmp.recycle()
+                    val baos = ByteArrayOutputStream()
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                    cropped.recycle()
+                    Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                } catch (e: Throwable) {
+                    null
+                } finally {
+                    image.close()
+                    releaseCaptureResources()
+                }
+
+                if (base64Jpeg.isNullOrEmpty()) {
+                    finishWithError("截屏图像处理失败")
+                } else {
+                    sendToVisionModel(base64Jpeg)
+                }
+            }, mainHandler)
+
+            virtualDisplay = mp.createVirtualDisplay(
+                "FlirtyCapture",
+                w,
+                h,
+                dm.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                mainHandler
+            )
+
+            // 超时兜底（若 4 秒内未收到帧则清理退出）
+            mainHandler.postDelayed({
+                if (captured.compareAndSet(false, true)) {
+                    releaseCaptureResources()
+                    finishWithError("截屏超时，请重试")
+                }
+            }, 4000L)
+        } catch (e: Throwable) {
+            releaseCaptureResources()
+            finishWithError("截屏启动失败: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun sendToVisionModel(base64Jpeg: String) {
+        Toast.makeText(this, "📸 已截屏，AI 识图思考中…", Toast.LENGTH_SHORT).show()
+        val cfg = AiClient.loadConfig(this)
+        Thread {
+            val (replies, err) = AiClient.generateRepliesFromImage(cfg, base64Jpeg)
+            mainHandler.post {
+                ScreenReplyBus.busy = false
+                if (replies.isNotEmpty()) {
+                    ScreenReplyBus.latestReplies = replies
+                    ScreenReplyBus.latestError = null
+                    Toast.makeText(
+                        this,
+                        "✨ AI 已根据截屏生成 ${replies.size} 条回复，点开「撩」查看",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    ScreenReplyBus.latestError = err ?: "AI 识图失败"
+                    Toast.makeText(this, err ?: "AI 识图失败，请重试", Toast.LENGTH_LONG).show()
+                }
+                ScreenReplyBus.notifyUpdated()
+                stopSelfClean()
+            }
+        }.start()
+    }
+
+    private fun finishWithError(msg: String) {
+        ScreenReplyBus.busy = false
+        ScreenReplyBus.latestError = msg
+        ScreenReplyBus.notifyUpdated()
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        stopSelfClean()
+    }
+
+    private fun releaseCaptureResources() {
+        try { virtualDisplay?.release() } catch (_: Throwable) {}
+        virtualDisplay = null
+        try { imageReader?.close() } catch (_: Throwable) {}
+        imageReader = null
+        try { projection?.stop() } catch (_: Throwable) {}
+        projection = null
+    }
+
+    private fun stopSelfClean() {
+        releaseCaptureResources()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        releaseCaptureResources()
+        super.onDestroy()
+    }
+}

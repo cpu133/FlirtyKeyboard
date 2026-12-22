@@ -314,6 +314,28 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    private fun openScreenCapture() {
+        val liveCfg = AiClient.loadConfig(this)
+        if (!liveCfg.isConfigured()) {
+            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写支持视觉的模型与 Key", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (ScreenReplyBus.busy) {
+            Toast.makeText(this, "截屏 AI 正在处理中，请稍候…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val intent = Intent(this, ScreenCaptureActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            requestHideSelf(0)
+        } catch (e: Throwable) {
+            logError("openScreenCapture", e)
+            Toast.makeText(this, "无法启动截屏: ${e.message ?: e}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun openSettings() {
         try {
             val intent = Intent(this, SettingsActivity::class.java).apply {
@@ -2694,7 +2716,40 @@ class KeyboardService : InputMethodService() {
         actionRow.addView(polishBtn)
         actionRow.addView(transBtn)
         col.addView(actionRow)
+
+        val screenBtn = Button(this).apply {
+            text = if (ScreenReplyBus.busy) "📸 截屏识图中…" else "📸 截屏发给 AI 生成 3 条回复"
+            isAllCaps = false
+            textSize = 13.5f
+            isEnabled = !ScreenReplyBus.busy
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.activeBg, palette.activePressed)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, 0, 0, dp(4))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                openScreenCapture()
+            }
+        }
+        col.addView(screenBtn)
         col.addView(aiResultsBox)
+
+        // 若刚刚通过「截屏识图」生成了回复，自动展示在候选区
+        if (ScreenReplyBus.latestReplies.isNotEmpty()) {
+            renderAiCandidates(ScreenReplyBus.latestReplies, replaceEditor = false)
+        }
+        ScreenReplyBus.onUpdate = {
+            mainHandler.post {
+                if (panelMode == PanelMode.FLIRT && ::keysArea.isInitialized) {
+                    switchPanel(PanelMode.FLIRT)
+                }
+            }
+        }
 
         // 触发词回复（来自剪贴板里对方刚说的话）
         val triggerReplies = FlirtBank.matchTriggers(lastContext)
@@ -3235,6 +3290,7 @@ class KeyboardService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        ScreenReplyBus.onUpdate = null
         stopBackspaceRepeat()
         cancelLongPress()
         cancelMultiTap(commit = false)
