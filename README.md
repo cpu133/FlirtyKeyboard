@@ -6,6 +6,25 @@
 
 一个会撩、轻巧且可作主力使用的 Android 中文输入法：支持 **26 键全拼 / 拆分键盘 / 9 键九宫格 / 五笔画**、**截屏 & 选图识图 AI 回话**、**AI 帮写（润色 / 互译 / 扩写 / 缩写 / 续写）** 与 **AI 动态现编情话库**，纯 Kotlin 实现，无多余第三方依赖。
 
+## 界面预览
+
+| 26 键全拼与前缀候选 | AI 回话（剪贴板 / 截屏 / 选图） | AI 帮写（实时加载与读秒） |
+| :---: | :---: | :---: |
+| ![26键全拼](docs/screenshots/keyboard_qwerty.png) | ![AI回话](docs/screenshots/ai_reply.png) | ![AI帮写加载中](docs/screenshots/ai_write_loading.png) |
+
+| AI 帮写扩写结果（一键收藏） | 动态情话库（AI 换一批 + 收藏） |
+| :---: | :---: |
+| ![AI帮写结果](docs/screenshots/ai_write_result.png) | ![动态情话库](docs/screenshots/ai_phrases.png) |
+
+<details>
+<summary>⚙️ 展开查看完整设置页（AI 接口 / 模型拉取 / 人设 / 模糊拼音 / 快捷短语 / 备份）</summary>
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="320" alt="撩撩输入法设置页" />
+</p>
+
+</details>
+
 ## 核心功能
 
 - **多布局输入**（空闲候选栏或设置页一键切换）：

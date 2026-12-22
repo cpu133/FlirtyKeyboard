@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - 'README.md'
       - 'gen_dict.py'
+      - 'docs/**'
       - '**/*.md'
   workflow_dispatch:
 
