@@ -2432,9 +2432,66 @@ class KeyboardService : InputMethodService() {
         headerRow.addView(settingsBtn)
         col.addView(headerRow)
 
-        // AI 助手区：展示当前撩骚程度与温度 + 双操作按钮 + 3 条多风格候选区
+        // AI 助手区：展示当前人设/撩度/温度 + 人设快捷切换 + 三操作按钮 + 3 条候选区
         val tempStr = String.format(Locale.US, "%.1f", cfg.temperature)
-        col.addView(sectionLabel("🤖 AI 助手 · 撩度 ${cfg.flirtLevel}/5 · 温度 $tempStr"))
+        var currentPersona = cfg.persona
+        val aiHeaderLabel = sectionLabel(
+            "🤖 AI 助手 · ${AiClient.personaLabel(currentPersona)} · 撩度 ${cfg.flirtLevel}/5 · 温度 $tempStr"
+        )
+        col.addView(aiHeaderLabel)
+
+        val personaScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, 0, 0, dp(4))
+            }
+        }
+        val personaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val personaButtons = LinkedHashMap<String, Button>()
+        fun refreshPersonaPills() {
+            aiHeaderLabel.text =
+                "🤖 AI 助手 · ${AiClient.personaLabel(currentPersona)} · 撩度 ${cfg.flirtLevel}/5 · 温度 $tempStr"
+            for ((k, b) in personaButtons) {
+                val active = (k == currentPersona)
+                b.setTextColor(if (active) palette.textGold else palette.textPrimary)
+                b.background = if (active) {
+                    makeKeyBg(palette.activeBg, palette.activePressed)
+                } else {
+                    makeKeyBg(palette.funcBg, palette.funcPressed)
+                }
+            }
+        }
+        for ((key, title) in AiClient.PERSONAS) {
+            val pill = Button(this).apply {
+                text = title
+                isAllCaps = false
+                textSize = 12f
+                setPadding(dp(10), 0, dp(10), 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(-2, dp(28)).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    currentPersona = key
+                    AiClient.setPersona(this@KeyboardService, key)
+                    refreshPersonaPills()
+                }
+            }
+            personaButtons[key] = pill
+            personaRow.addView(pill)
+        }
+        refreshPersonaPills()
+        personaScroll.addView(personaRow)
+        col.addView(personaScroll)
 
         val aiResultsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2478,19 +2535,28 @@ class KeyboardService : InputMethodService() {
 
         lateinit var replyBtn: Button
         lateinit var polishBtn: Button
+        lateinit var transBtn: Button
+
+        fun setAiButtonsEnabled(enabled: Boolean) {
+            replyBtn.isEnabled = enabled
+            polishBtn.isEnabled = enabled
+            transBtn.isEnabled = enabled
+        }
 
         replyBtn = Button(this).apply {
-            text = "🤖 生成 3 条回复"
+            text = "🤖 3条回复"
             isAllCaps = false
-            textSize = 14f
+            textSize = 13.5f
             setTextColor(palette.textPrimary)
             background = makeKeyBg(palette.aiReplyBg, palette.aiReplyPressed)
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            minWidth = 0
+            minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
-                setMargins(0, 0, dp(3), 0)
+                setMargins(0, 0, dp(2), 0)
             }
             setOnClickListener {
                 if (aiBusy) {
@@ -2508,16 +2574,14 @@ class KeyboardService : InputMethodService() {
                     return@setOnClickListener
                 }
                 aiBusy = true
-                replyBtn.text = "AI 思考中…"
-                replyBtn.isEnabled = false
-                polishBtn.isEnabled = false
+                replyBtn.text = "思考中…"
+                setAiButtonsEnabled(false)
                 Thread {
                     val (list, err) = AiClient.generateReplies(liveCfg, ctx)
                     mainHandler.post {
                         aiBusy = false
-                        replyBtn.text = "🤖 生成 3 条回复"
-                        replyBtn.isEnabled = true
-                        polishBtn.isEnabled = true
+                        replyBtn.text = "🤖 3条回复"
+                        setAiButtonsEnabled(true)
                         if (list.isNotEmpty()) {
                             renderAiCandidates(list, replaceEditor = false)
                         } else {
@@ -2529,17 +2593,19 @@ class KeyboardService : InputMethodService() {
         }
 
         polishBtn = Button(this).apply {
-            text = "✨ 润色当前输入"
+            text = "✨ 润色"
             isAllCaps = false
-            textSize = 14f
+            textSize = 13.5f
             setTextColor(palette.textPrimary)
             background = makeKeyBg(palette.aiPolishBg, palette.aiPolishPressed)
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            minWidth = 0
+            minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
-                setMargins(dp(3), 0, 0, 0)
+                setMargins(dp(2), 0, dp(2), 0)
             }
             setOnClickListener {
                 if (aiBusy) {
@@ -2558,15 +2624,13 @@ class KeyboardService : InputMethodService() {
                 }
                 aiBusy = true
                 polishBtn.text = "润色中…"
-                replyBtn.isEnabled = false
-                polishBtn.isEnabled = false
+                setAiButtonsEnabled(false)
                 Thread {
                     val (list, err) = AiClient.polishDraft(liveCfg, draft)
                     mainHandler.post {
                         aiBusy = false
-                        polishBtn.text = "✨ 润色当前输入"
-                        replyBtn.isEnabled = true
-                        polishBtn.isEnabled = true
+                        polishBtn.text = "✨ 润色"
+                        setAiButtonsEnabled(true)
                         if (list.isNotEmpty()) {
                             renderAiCandidates(list, replaceEditor = true)
                         } else {
@@ -2577,8 +2641,58 @@ class KeyboardService : InputMethodService() {
             }
         }
 
+        transBtn = Button(this).apply {
+            text = "🌐 互译"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(dp(2), 0, 0, 0)
+            }
+            setOnClickListener {
+                if (aiBusy) {
+                    Toast.makeText(this@KeyboardService, "AI 正在思考中，请稍候…", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val draft = readCurrentEditorText()
+                if (draft.isEmpty()) {
+                    Toast.makeText(this@KeyboardService, "先在输入框打一句中文或英文，再点互译", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val liveCfg = AiClient.loadConfig(this@KeyboardService)
+                if (!liveCfg.isConfigured()) {
+                    Toast.makeText(this@KeyboardService, "请先点右上角 ⚙️ 设置填写服务器与 Key", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                aiBusy = true
+                transBtn.text = "翻译中…"
+                setAiButtonsEnabled(false)
+                Thread {
+                    val (list, err) = AiClient.translateDraft(liveCfg, draft)
+                    mainHandler.post {
+                        aiBusy = false
+                        transBtn.text = "🌐 互译"
+                        setAiButtonsEnabled(true)
+                        if (list.isNotEmpty()) {
+                            renderAiCandidates(list, replaceEditor = true)
+                        } else {
+                            Toast.makeText(this@KeyboardService, err ?: "翻译失败，再点一次", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+
         actionRow.addView(replyBtn)
         actionRow.addView(polishBtn)
+        actionRow.addView(transBtn)
         col.addView(actionRow)
         col.addView(aiResultsBox)
 

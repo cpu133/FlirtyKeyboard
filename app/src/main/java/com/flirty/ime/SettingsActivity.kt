@@ -14,16 +14,23 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.util.Locale
 
 /** 撩撩输入法设置页：配置 AI 服务器、端口、API Key、模型、温度、撩骚程度及输入法偏好。 */
 class SettingsActivity : Activity() {
+
+    companion object {
+        private const val REQ_EXPORT_BACKUP = 1001
+        private const val REQ_IMPORT_BACKUP = 1002
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -36,6 +43,8 @@ class SettingsActivity : Activity() {
     private lateinit var tempSeek: SeekBar
     private lateinit var flirtLabel: TextView
     private lateinit var flirtSeek: SeekBar
+    private var selectedPersona: String = "default"
+    private lateinit var personaBtns: Map<String, Button>
     private lateinit var fuzzySwitch: Switch
     private var selectedLayout: String = "qwerty"
     private lateinit var layoutBtns: Map<String, Button>
@@ -53,6 +62,7 @@ class SettingsActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         val cfg = AiClient.loadConfig(this)
+        selectedPersona = cfg.persona
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
         selectedLayout = prefs.getString("input_layout", null)
@@ -224,7 +234,45 @@ class SettingsActivity : Activity() {
             })
         }
         styleCard.addView(flirtSeek)
-        styleCard.addView(helperNote("同时影响「AI 生成 3 条回复」与「一键润色当前输入」的风格尺度"))
+        styleCard.addView(helperNote("同时影响「AI 3条回复」与「一键润色」的风格尺度"))
+
+        styleCard.addView(fieldLabel("AI 人设预设"))
+        val pScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(4), 0, dp(4))
+            }
+        }
+        val pRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val pMap = LinkedHashMap<String, Button>()
+        for ((key, title) in AiClient.PERSONAS) {
+            val b = Button(this).apply {
+                text = title
+                isAllCaps = false
+                textSize = 13f
+                setPadding(dp(12), 0, dp(12), 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(-2, dp(36)).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    selectedPersona = key
+                    refreshPersonaButtons()
+                }
+            }
+            pMap[key] = b
+            pRow.addView(b)
+        }
+        personaBtns = pMap
+        refreshPersonaButtons()
+        pScroll.addView(pRow)
+        styleCard.addView(pScroll)
         root.addView(styleCard)
 
         // 卡片 3：输入法偏好
@@ -445,6 +493,66 @@ class SettingsActivity : Activity() {
         refreshQuickPhraseList()
         root.addView(phraseCard)
 
+        // 卡片 5：数据备份与恢复（配置 + 快捷短语 + 个人自学习词频）
+        val backupCard = cardContainer()
+        backupCard.addView(cardTitle("📦 数据备份与恢复"))
+        backupCard.addView(helperNote("一键导出/导入全部 AI 配置、偏好、快捷短语及个人词频自学习数据"))
+        val backupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(6), 0, dp(2))
+            }
+        }
+        val exportBtn = Button(this).apply {
+            text = "📤 导出备份"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = roundedBg(0xFF2E4057.toInt(), 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                setMargins(0, 0, dp(6), 0)
+            }
+            setOnClickListener {
+                saveAll()
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_TITLE, "flirty_keyboard_backup.json")
+                }
+                try {
+                    startActivityForResult(intent, REQ_EXPORT_BACKUP)
+                } catch (_: Throwable) {
+                    Toast.makeText(this@SettingsActivity, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val importBtn = Button(this).apply {
+            text = "📥 导入恢复"
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = roundedBg(0xFF3A3A60.toInt(), 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                setMargins(dp(6), 0, 0, 0)
+            }
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+                }
+                try {
+                    startActivityForResult(intent, REQ_IMPORT_BACKUP)
+                } catch (_: Throwable) {
+                    Toast.makeText(this@SettingsActivity, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        backupRow.addView(exportBtn)
+        backupRow.addView(importBtn)
+        backupCard.addView(backupRow)
+        root.addView(backupCard)
+
         // 操作按钮行
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -533,7 +641,8 @@ class SettingsActivity : Activity() {
         apiKey = keyInput.text.toString().trim(),
         model = modelInput.text.toString().trim().ifEmpty { AiClient.DEFAULT_MODEL },
         temperature = tempSeek.progress / 10f,
-        flirtLevel = flirtSeek.progress + 1
+        flirtLevel = flirtSeek.progress + 1,
+        persona = selectedPersona
     )
 
     private fun saveAll(): AiConfig {
@@ -550,6 +659,61 @@ class SettingsActivity : Activity() {
             .apply()
         QuickPhrases.save(this, quickPhrases)
         return cfg
+    }
+
+    private fun refreshPersonaButtons() {
+        for ((key, btn) in personaBtns) {
+            val active = (key == selectedPersona)
+            btn.background = roundedBg(if (active) 0xFFE04D80.toInt() else 0xFF2B2B44.toInt(), 8)
+            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        when (requestCode) {
+            REQ_EXPORT_BACKUP -> {
+                try {
+                    val obj = JSONObject()
+                    for ((k, v) in prefs.all) {
+                        if (v != null) obj.put(k, v)
+                    }
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(obj.toString(2).toByteArray(Charsets.UTF_8))
+                    }
+                    Toast.makeText(this, "✅ 备份导出成功", Toast.LENGTH_SHORT).show()
+                } catch (e: Throwable) {
+                    Toast.makeText(this, "❌ 导出失败: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            REQ_IMPORT_BACKUP -> {
+                try {
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }.orEmpty()
+                    val obj = JSONObject(raw)
+                    val editor = prefs.edit()
+                    for (k in obj.keys()) {
+                        val v = obj.get(k)
+                        when (v) {
+                            is Boolean -> editor.putBoolean(k, v)
+                            is Int -> editor.putInt(k, v)
+                            is Long -> editor.putLong(k, v)
+                            is Double -> editor.putFloat(k, v.toFloat())
+                            is String -> editor.putString(k, v)
+                        }
+                    }
+                    editor.apply()
+                    Toast.makeText(this, "✅ 配置与词库已恢复", Toast.LENGTH_SHORT).show()
+                    recreate()
+                } catch (e: Throwable) {
+                    Toast.makeText(this, "❌ 导入失败: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun refreshLayoutButtons() {

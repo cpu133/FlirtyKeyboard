@@ -14,7 +14,8 @@ data class AiConfig(
     val apiKey: String,
     val model: String,
     val temperature: Float,
-    val flirtLevel: Int
+    val flirtLevel: Int,
+    val persona: String = "default"
 ) {
     fun isConfigured(): Boolean = server.isNotBlank() && apiKey.isNotBlank()
 
@@ -57,6 +58,30 @@ object AiClient {
     const val PREFS_NAME = "flirty_ime_prefs"
     const val DEFAULT_MODEL = "qwen4-35b-a3b-unbound-balanced"
 
+    val PERSONAS: List<Pair<String, String>> = listOf(
+        "default" to "默认自然",
+        "warm" to "幽默暖男",
+        "cool" to "高冷拉扯",
+        "sweet" to "甜妹撒娇",
+        "work" to "职场高情商"
+    )
+
+    fun personaLabel(key: String): String =
+        PERSONAS.firstOrNull { it.first == key }?.second ?: "默认自然"
+
+    fun personaPrompt(key: String): String = when (key) {
+        "warm" -> "人设：幽默暖男，体贴细心、风趣松弛、让人有安全感"
+        "cool" -> "人设：高冷拉扯，克制简短、若即若离、带一点反差感和掌控感"
+        "sweet" -> "人设：甜妹撒娇，可爱软萌、语气轻快、带点俏皮依赖感"
+        "work" -> "人设：职场高情商，得体礼貌、分寸感强、沟通舒服又专业"
+        else -> "人设：自然真实的日常微信聊天语气"
+    }
+
+    fun setPersona(context: Context, persona: String) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString("ai_persona", persona).apply()
+    }
+
     fun flirtLevelLabel(level: Int): String = when (level.coerceIn(1, 5)) {
         1 -> "1 · 礼貌克制（自然友好）"
         2 -> "2 · 温柔微甜（轻度暖心）"
@@ -83,6 +108,7 @@ object AiClient {
         var model = prefs.getString("ai_model", DEFAULT_MODEL).orEmpty().trim().ifEmpty { DEFAULT_MODEL }
         val temp = prefs.getFloat("ai_temp", 0.85f).coerceIn(0f, 1.5f)
         val flirtLevel = prefs.getInt("ai_flirt_level", 3).coerceIn(1, 5)
+        val persona = prefs.getString("ai_persona", "default").orEmpty().ifEmpty { "default" }
 
         // 若设置页尚未填写，自动兜底读取 flirt_ai.conf（兼容旧配置方式）
         if (server.isEmpty() || key.isEmpty()) {
@@ -93,7 +119,7 @@ object AiClient {
                 if (model == DEFAULT_MODEL && fileConf.third.isNotEmpty()) model = fileConf.third
             }
         }
-        return AiConfig(server, port, key, model, temp, flirtLevel)
+        return AiConfig(server, port, key, model, temp, flirtLevel, persona)
     }
 
     fun saveConfig(context: Context, cfg: AiConfig) {
@@ -105,6 +131,7 @@ object AiClient {
             .putString("ai_model", cfg.model.trim().ifEmpty { DEFAULT_MODEL })
             .putFloat("ai_temp", cfg.temperature.coerceIn(0f, 1.5f))
             .putInt("ai_flirt_level", cfg.flirtLevel.coerceIn(1, 5))
+            .putString("ai_persona", cfg.persona.ifEmpty { "default" })
             .apply()
     }
 
@@ -148,8 +175,10 @@ object AiClient {
     /** 一次生成 3 条不同风格的回复候选（温柔 / 幽默 / 直球）。 */
     fun generateReplies(cfg: AiConfig, otherText: String): Pair<List<Pair<String, String>>, String?> {
         val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val role = personaPrompt(cfg.persona)
         val prompt = """
             对方发来消息：「$otherText」
+            $role。
             请按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，给出 3 条不同风格的中文回复，每条不超过 30 字，自然像真人微信聊天，不要解释、不要加引号、不要序号。
             严格按以下 3 行格式输出：
             温柔|回复内容
@@ -165,8 +194,10 @@ object AiClient {
     /** 一键润色用户当前输入框里的话，返回 3 条升级版候选。 */
     fun polishDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
         val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val role = personaPrompt(cfg.persona)
         val prompt = """
             我准备给对方发这句话：「$draft」
+            $role。
             请保留原意，按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，帮我润色改写成 3 个更好听、更有情商的版本，每条不超过 35 字，不要解释、不要加引号、不要序号。
             严格按以下 3 行格式输出：
             高情商|改写内容
@@ -177,6 +208,35 @@ object AiClient {
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("高情商", "幽默", "暧昧"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
+    }
+
+    /** 一键中英互译（自动判断中译英或英译中），返回 3 条不同语气译文。 */
+    fun translateDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+        val cjkCount = draft.count { it in '\u4e00'..'\u9fff' }
+        val toEnglish = cjkCount * 2 >= draft.length.coerceAtLeast(1) || cjkCount >= 2
+        val prompt = if (toEnglish) {
+            """
+                请把下面这句中文翻译成自然地道的英文，给出 3 种不同语气版本，不要解释、不要加引号、不要序号：
+                「$draft」
+                严格按以下 3 行格式输出：
+                口语|英文译文
+                礼貌|英文译文
+                简洁|英文译文
+            """.trimIndent()
+        } else {
+            """
+                请把下面这句英文翻译成自然地道的中文，给出 3 种不同语气版本，不要解释、不要加引号、不要序号：
+                「$draft」
+                严格按以下 3 行格式输出：
+                口语|中文译文
+                礼貌|中文译文
+                简洁|中文译文
+            """.trimIndent()
+        }
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        if (raw == null) return emptyList<Pair<String, String>>() to err
+        val parsed = parseThreeOptions(raw, listOf("口语", "礼貌", "简洁"))
+        return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "翻译结果解析为空"
     }
 
     /** 测试 AI 连接是否正常。 */
