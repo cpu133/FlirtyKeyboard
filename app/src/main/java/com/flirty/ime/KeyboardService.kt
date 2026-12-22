@@ -1,15 +1,21 @@
 package com.flirty.ime
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -42,7 +48,7 @@ class KeyboardService : InputMethodService() {
     private lateinit var keysArea: LinearLayout
 
     private enum class ShiftState { OFF, ONCE, LOCKED }
-    private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES, EDIT }
+    private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES, EDIT, VOICE }
     private enum class InputLayout(val prefValue: String, val label: String) {
         QWERTY("qwerty", "26键全拼"),
         T9("t9", "9键九宫格"),
@@ -112,8 +118,13 @@ class KeyboardService : InputMethodService() {
     private var flirtTopBtn: Button? = null
     private var emojiTopBtn: Button? = null
     private var clipTopBtn: Button? = null
+    private var voiceTopBtn: Button? = null
     private var expandCandBtn: Button? = null
     private var hideTopBtn: Button? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceStatusText: TextView? = null
+    private var voicePartialText: TextView? = null
+    private var voiceLatestPartial: String = ""
     private var longPressRunnable: Runnable? = null
     private var keyPopup: PopupWindow? = null
     private var popupRowView: LinearLayout? = null
@@ -280,6 +291,16 @@ class KeyboardService : InputMethodService() {
         }
         clipTopBtn = clipBtn
         topRow.addView(clipBtn)
+
+        val voiceBtn = topBarButton("🎤", w = 36, textSp = 14f) {
+            if (panelMode == PanelMode.VOICE) {
+                switchPanel(PanelMode.KEYBOARD)
+            } else {
+                startVoiceInput()
+            }
+        }
+        voiceTopBtn = voiceBtn
+        topRow.addView(voiceBtn)
 
         val csParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         topRow.addView(candidateScroll, csParams)
@@ -1012,6 +1033,14 @@ class KeyboardService : InputMethodService() {
                 makeKeyBg(palette.funcBg, palette.funcPressed)
             }
         }
+        voiceTopBtn?.apply {
+            visibility = if (showToolIcons) View.VISIBLE else View.GONE
+            background = if (panelMode == PanelMode.VOICE) {
+                makeKeyBg(palette.activeBg, palette.activePressed)
+            } else {
+                makeKeyBg(palette.funcBg, palette.funcPressed)
+            }
+        }
         expandCandBtn?.apply {
             visibility = if (hasComposing()) View.VISIBLE else View.GONE
             text = if (panelMode == PanelMode.CANDIDATES) "▴" else "▾"
@@ -1032,6 +1061,7 @@ class KeyboardService : InputMethodService() {
         val keepComposing = (target == PanelMode.CANDIDATES) ||
             (panelMode == PanelMode.CANDIDATES && target == PanelMode.KEYBOARD)
         if (!keepComposing && hasComposing()) commitPinyin()
+        if (target != PanelMode.VOICE) stopVoiceRecognition()
         stopBackspaceRepeat()
         cancelLongPress()
         dismissKeyPopup()
@@ -1068,9 +1098,211 @@ class KeyboardService : InputMethodService() {
                 keysArea.removeAllViews()
                 keysArea.addView(buildEditPanel(targetHeight))
             }
+            PanelMode.VOICE -> {
+                keysArea.removeAllViews()
+                keysArea.addView(buildVoicePanel(targetHeight))
+            }
         }
         updateTopBarButtons()
         updateCandidates()
+    }
+
+    private fun startVoiceInput() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            try {
+                val intent = Intent(this, VoicePermissionActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            } catch (e: Throwable) {
+                Toast.makeText(this, "无法申请录音权限", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "当前系统未安装语音识别服务", Toast.LENGTH_LONG).show()
+            return
+        }
+        switchPanel(PanelMode.VOICE)
+        beginSpeechListening()
+    }
+
+    private fun stopVoiceRecognition() {
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Throwable) {
+        }
+        speechRecognizer = null
+    }
+
+    private fun beginSpeechListening() {
+        stopVoiceRecognition()
+        voiceLatestPartial = ""
+        voiceStatusText?.text = "🎤 正在启动语音识别…"
+        voicePartialText?.text = "请对着麦克风说话"
+
+        val sr = SpeechRecognizer.createSpeechRecognizer(this)
+        speechRecognizer = sr
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                voiceStatusText?.text = "🎤 正在聆听，请说话…"
+            }
+
+            override fun onBeginningOfSpeech() {
+                voiceStatusText?.text = "🎤 识别中…"
+            }
+
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                voiceStatusText?.text = "⏳ 正在整理结果…"
+            }
+
+            override fun onError(error: Int) {
+                val msg = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH -> "未识别到语音，请重试"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "说话超时，请重试"
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "网络异常，请检查网络"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "缺少录音权限"
+                    else -> "语音识别失败 (code=$error)"
+                }
+                voiceStatusText?.text = "⚠️ $msg"
+                stopVoiceRecognition()
+            }
+
+            override fun onResults(results: Bundle?) {
+                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val finalText = list?.firstOrNull()?.trim().orEmpty().ifEmpty { voiceLatestPartial.trim() }
+                stopVoiceRecognition()
+                if (finalText.isNotEmpty()) {
+                    commitTextAndClear(finalText, trackPrediction = false)
+                    switchPanel(PanelMode.KEYBOARD)
+                } else {
+                    voiceStatusText?.text = "未识别到内容，请重试"
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    voiceLatestPartial = text
+                    voicePartialText?.text = text
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (englishMode) "en-US" else "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            sr.startListening(intent)
+        } catch (e: Throwable) {
+            voiceStatusText?.text = "无法启动语音识别: ${e.javaClass.simpleName}"
+            stopVoiceRecognition()
+        }
+    }
+
+    private fun buildVoicePanel(panelHeight: Int): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(-1, panelHeight)
+        }
+        val status = TextView(this).apply {
+            text = "🎤 正在聆听…"
+            textSize = 15f
+            setTextColor(palette.textPink)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        voiceStatusText = status
+        wrapper.addView(status)
+
+        val partial = TextView(this).apply {
+            text = "请对着麦克风说话"
+            textSize = 16f
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            background = makeKeyBg(palette.keyBg, palette.keyBg)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f).apply {
+                setMargins(0, dp(4), 0, dp(8))
+            }
+        }
+        voicePartialText = partial
+        wrapper.addView(partial)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+        }
+        val cancelBtn = Button(this).apply {
+            text = "✕ 取消"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+            setOnClickListener {
+                stopVoiceRecognition()
+                switchPanel(PanelMode.KEYBOARD)
+            }
+        }
+        val retryBtn = Button(this).apply {
+            text = "🔄 重说"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                setMargins(dp(4), 0, dp(4), 0)
+            }
+            setOnClickListener {
+                beginSpeechListening()
+            }
+        }
+        val doneBtn = Button(this).apply {
+            text = "✔ 完成上屏"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.activeBg, palette.activePressed)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                setMargins(dp(4), 0, 0, 0)
+            }
+            setOnClickListener {
+                val sr = speechRecognizer
+                if (sr != null) {
+                    try {
+                        sr.stopListening()
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (voiceLatestPartial.isNotEmpty()) {
+                    val text = voiceLatestPartial.trim()
+                    stopVoiceRecognition()
+                    commitTextAndClear(text, trackPrediction = false)
+                    switchPanel(PanelMode.KEYBOARD)
+                }
+            }
+        }
+        btnRow.addView(cancelBtn)
+        btnRow.addView(retryBtn)
+        btnRow.addView(doneBtn)
+        wrapper.addView(btnRow)
+        return wrapper
     }
 
     private fun buildEditPanel(panelHeight: Int): View {
@@ -1268,6 +1500,8 @@ class KeyboardService : InputMethodService() {
         val items: List<Candidate> = when {
             strokeMode -> strokeEngine.candidates(composing.toString(), limit = 60)
                 .map { Candidate(it, composing.length) }
+            isEnglishComposingMode() -> EnglishDict.candidates(composing.toString(), limit = 30)
+                .map { Candidate(it, composing.length) }
             t9Mode && !englishMode -> engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl, limit = 60)
             else -> engine.candidatesWithSpan(composing.toString(), limit = 60)
         }
@@ -1305,6 +1539,10 @@ class KeyboardService : InputMethodService() {
                             vibrate(this)
                             if (strokeMode) {
                                 commitTextAndClear(cand.text, trackPrediction = true)
+                                switchPanel(PanelMode.KEYBOARD)
+                            } else if (isEnglishComposingMode()) {
+                                commitTextAndClear("${cand.text} ", trackPrediction = false)
+                                maybeAutoCapEnglish()
                                 switchPanel(PanelMode.KEYBOARD)
                             } else {
                                 selectCandidate(cand)
@@ -2300,6 +2538,88 @@ class KeyboardService : InputMethodService() {
         keysArea.addView(hRow, LinearLayout.LayoutParams(-1, -2))
     }
 
+    /** 大号 3×4 九宫格数字键盘（计算器式布局，输验证码/手机号/金额更顺手）。 */
+    private fun buildNumberKeyboard() {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // 左列（54dp）：+ / - / * / /
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(54), -2)
+        }
+        for (sym in listOf("+", "-", "*", "/")) {
+            leftCol.addView(keyButton(sym, w = 0, isFunc = true, textSp = 19f).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
+                    setMargins(dp(2), dp(3), dp(2), dp(3))
+                }
+            })
+        }
+        body.addView(leftCol)
+
+        // 中间 3×4 大号数字区
+        val centerCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val numRows = listOf(
+            listOf("1", "2", "3"),
+            listOf("4", "5", "6"),
+            listOf("7", "8", "9")
+        )
+        for (row in numRows) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (d in row) {
+                r.addView(keyButton(d, w = 0, isFunc = false, textSp = 22f))
+            }
+            centerCol.addView(r, LinearLayout.LayoutParams(-1, -2))
+        }
+        val row4 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row4.addView(keyButton("返回", w = 0, isFunc = true, textSp = 14f, textColor = palette.textAccent).apply {
+            setOnClickListener {
+                vibrate(this)
+                numberMode = false
+                symbolMode = false
+                buildKeyboard()
+                updateCandidates()
+            }
+        })
+        row4.addView(keyButton("0", w = 0, isFunc = false, textSp = 22f))
+        row4.addView(keyButton(".", w = 0, isFunc = false, textSp = 22f))
+        centerCol.addView(row4, LinearLayout.LayoutParams(-1, -2))
+        body.addView(centerCol)
+
+        // 右列（60dp）：⌫ / 空格 / 跨两行 ⏎
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(60), -2)
+        }
+        rightCol.addView(backspaceButton().apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        })
+        rightCol.addView(keyButton("空格", w = 0, isFunc = true, textSp = 14f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        })
+        rightCol.addView(keyButton("⏎", w = 0, isFunc = true, textSp = 20f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, keyH() * 2 + dp(6)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                vibrate(this)
+                handleEnter()
+            }
+        })
+        body.addView(rightCol)
+
+        keysArea.addView(body, LinearLayout.LayoutParams(-1, -2))
+    }
+
     private fun buildKeyboard() {
         stopBackspaceRepeat()
         cancelLongPress()
@@ -2307,6 +2627,12 @@ class KeyboardService : InputMethodService() {
         dismissKeyPopup()
         t9SideBar = null
         keysArea.removeAllViews()
+
+        if (numberMode && !symbolMode) {
+            buildNumberKeyboard()
+            applyOneHandWrapper()
+            return
+        }
 
         if (!numberMode && !symbolMode && strokeMode) {
             buildStrokeKeyboard()
@@ -2906,6 +3232,9 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    private fun isEnglishComposingMode(): Boolean =
+        englishMode && !isPasswordField && !t9Mode && !strokeMode && !numberMode && !symbolMode
+
     private fun onKey(label: String) {
         when (label) {
             "撩" -> {
@@ -2913,8 +3242,14 @@ class KeyboardService : InputMethodService() {
             }
             "空格" -> {
                 if (hasComposing()) {
-                    commitPinyin()
-                    lastSpaceTapTime = 0L
+                    if (isEnglishComposingMode()) {
+                        val raw = composing.toString()
+                        commitTextAndClear("$raw ", trackPrediction = false)
+                        lastSpaceTapTime = System.currentTimeMillis()
+                    } else {
+                        commitPinyin()
+                        lastSpaceTapTime = 0L
+                    }
                 } else {
                     val now = System.currentTimeMillis()
                     lastCommitted = ""
@@ -2943,7 +3278,17 @@ class KeyboardService : InputMethodService() {
                 lastSpaceTapTime = 0L
                 val ch = label[0]
                 val isAsciiLetter = label.length == 1 && (ch in 'a'..'z' || ch in 'A'..'Z')
-                if (shiftState != ShiftState.OFF && isAsciiLetter) {
+                if (isAsciiLetter && isEnglishComposingMode()) {
+                    lastDeletedText = ""
+                    val outCh = if (shiftState != ShiftState.OFF) ch.uppercaseChar() else ch.lowercaseChar()
+                    composing.append(outCh)
+                    syncComposingToEditor()
+                    updateCandidates()
+                    if (shiftState == ShiftState.ONCE) {
+                        shiftState = ShiftState.OFF
+                        buildKeyboard()
+                    }
+                } else if (shiftState != ShiftState.OFF && isAsciiLetter) {
                     if (hasComposing()) commitPinyin()
                     commitTextAndClear(label.uppercase(), trackPrediction = false)
                     if (shiftState == ShiftState.ONCE) {
@@ -3017,6 +3362,10 @@ class KeyboardService : InputMethodService() {
 
     private fun commitPinyin() {
         if (!hasComposing()) return
+        if (isEnglishComposingMode()) {
+            commitTextAndClear(composing.toString(), trackPrediction = false)
+            return
+        }
         if (strokeMode) {
             val best = strokeEngine.candidates(composing.toString()).firstOrNull()
                 ?: strokeEngine.formatStrokes(composing.toString())
@@ -3059,6 +3408,7 @@ class KeyboardService : InputMethodService() {
                 PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
                 PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「撩」回话"
                 PanelMode.EDIT -> "✂️ 编辑模式：方向键移光标，点「选择」框选"
+                PanelMode.VOICE -> "🎤 语音输入：说完点击「完成上屏」"
                 PanelMode.CANDIDATES -> null
                 PanelMode.KEYBOARD -> null
             }
@@ -3200,6 +3550,18 @@ class KeyboardService : InputMethodService() {
                     )
                 }
             }
+            if (isEnglishComposingMode()) {
+                for (eng in EnglishDict.candidates(composing.toString())) {
+                    candidateBar.addView(
+                        candButton(eng) {
+                            commitTextAndClear("$eng ", trackPrediction = false)
+                            maybeAutoCapEnglish()
+                        }
+                    )
+                }
+                candidateScroll.post { candidateScroll.scrollTo(0, 0) }
+                return
+            }
             val cands = if (t9Mode && !englishMode) {
                 engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl)
             } else {
@@ -3254,6 +3616,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        stopVoiceRecognition()
         stopBackspaceRepeat()
         cancelLongPress()
         cancelMultiTap(commit = false)
@@ -3381,6 +3744,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        stopVoiceRecognition()
         stopBackspaceRepeat()
         cancelLongPress()
         cancelMultiTap(commit = false)
@@ -3396,6 +3760,7 @@ class KeyboardService : InputMethodService() {
 
     override fun onDestroy() {
         ScreenReplyBus.onUpdate = null
+        stopVoiceRecognition()
         stopBackspaceRepeat()
         cancelLongPress()
         cancelMultiTap(commit = false)
