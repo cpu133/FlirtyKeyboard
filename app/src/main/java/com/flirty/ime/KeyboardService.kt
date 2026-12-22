@@ -661,7 +661,7 @@ class KeyboardService : InputMethodService() {
                 var cutFromEnd = 1
                 if (ic != null) {
                     val total = selectedPrefix.length + composing.length
-                    val sel = try { ic.getSelection() } catch (_: Throwable) { null }
+                    val sel: IntArray? = try { ic.getSelection() } catch (_: Throwable) { null }
                     if (sel != null && sel.isNotEmpty()) {
                         val fromEnd = total - sel[0]
                         if (fromEnd in 1..total) cutFromEnd = fromEnd
