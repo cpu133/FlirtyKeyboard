@@ -29,6 +29,15 @@ class PinyinEngine(
             prefs.edit().putBoolean("fuzzy_pinyin", value).apply()
         }
 
+    @Volatile
+    private var enabledFuzzyRules: Set<String> = FuzzyPinyin.loadEnabledRules(appContext)
+
+    /** 同步设置页中修改过的模糊音总开关与 12 项细粒度规则。 */
+    fun reloadFuzzyRules() {
+        fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", false)
+        enabledFuzzyRules = FuzzyPinyin.loadEnabledRules(appContext)
+    }
+
     private val dict: Map<String, String> = run {
         val m = HashMap<String, String>(512)
         appContext.assets.open("pinyin_dict.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
@@ -397,36 +406,10 @@ class PinyinEngine(
         return out.take(limit)
     }
 
-    /** 展开单个音节的模糊音变体（zh/z, ch/c, sh/s, n/l, f/h, an/ang, en/eng, in/ing）。 */
+    /** 展开单个音节的模糊音变体（按用户在模糊拼音设置页勾选的 12 项规则）。 */
     private fun fuzzyVariants(syl: String): List<String> {
         if (!fuzzyPinyin || syl.isEmpty()) return listOf(syl)
-        val initialVariants = LinkedHashSet<String>()
-        initialVariants.add(syl)
-        when {
-            syl.startsWith("zh") -> initialVariants.add("z" + syl.substring(2))
-            syl.startsWith("ch") -> initialVariants.add("c" + syl.substring(2))
-            syl.startsWith("sh") -> initialVariants.add("s" + syl.substring(2))
-            syl.startsWith("z") && syl.length > 1 -> initialVariants.add("zh" + syl.substring(1))
-            syl.startsWith("c") && syl.length > 1 -> initialVariants.add("ch" + syl.substring(1))
-            syl.startsWith("s") && syl.length > 1 -> initialVariants.add("sh" + syl.substring(1))
-            syl.startsWith("n") && syl.length > 1 -> initialVariants.add("l" + syl.substring(1))
-            syl.startsWith("l") && syl.length > 1 -> initialVariants.add("n" + syl.substring(1))
-            syl.startsWith("f") && syl.length > 1 -> initialVariants.add("h" + syl.substring(1))
-            syl.startsWith("h") && syl.length > 1 -> initialVariants.add("f" + syl.substring(1))
-        }
-        val all = LinkedHashSet<String>()
-        for (v in initialVariants) {
-            all.add(v)
-            when {
-                v.endsWith("ang") -> all.add(v.dropLast(1))
-                v.endsWith("eng") -> all.add(v.dropLast(1))
-                v.endsWith("ing") -> all.add(v.dropLast(1))
-                v.endsWith("an") -> all.add(v + "g")
-                v.endsWith("en") -> all.add(v + "g")
-                v.endsWith("in") -> all.add(v + "g")
-            }
-        }
-        return all.toList()
+        return FuzzyPinyin.expandSyllable(syl, enabledFuzzyRules)
     }
 
     /** 查询单个音节的候选字（支持模糊音合并，精确匹配优先）。 */

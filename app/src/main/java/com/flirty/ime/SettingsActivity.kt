@@ -286,11 +286,33 @@ class SettingsActivity : Activity() {
             setPadding(0, dp(4), 0, dp(4))
         }
         fuzzyRow.addView(TextView(this).apply {
-            text = "开启模糊音 (zh/z, sh/s, n/l, in/ing...)"
+            text = "开启模糊音"
             textSize = 14f
             setTextColor(0xFFEFEFEF.toInt())
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
+        val fuzzyDetailBtn = Button(this).apply {
+            text = "详细设置 ›"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = roundedBg(0xFF2B2B44.toInt(), 8)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-2, dp(32)).apply {
+                setMargins(0, 0, dp(8), 0)
+            }
+            setOnClickListener {
+                getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                    .edit().putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked).apply()
+                startActivity(Intent(this@SettingsActivity, FuzzySettingsActivity::class.java))
+            }
+        }
+        fuzzyRow.addView(fuzzyDetailBtn)
         fuzzySwitch = Switch(this).apply {
             isChecked = fuzzyEnabled
         }
@@ -652,6 +674,14 @@ class SettingsActivity : Activity() {
         })
 
         setContentView(scroll)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::fuzzySwitch.isInitialized) {
+            fuzzySwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                .getBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
+        }
     }
 
     private fun currentFormConfig(): AiConfig = AiConfig(

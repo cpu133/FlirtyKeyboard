@@ -3649,7 +3649,7 @@ class KeyboardService : InputMethodService() {
         }
         lastDeletedText = ""
         lastSpaceTapTime = 0L
-        engine.fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)
+        engine.reloadFuzzyRules()
         val savedLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
             prefs.getBoolean("layout_t9", false)
