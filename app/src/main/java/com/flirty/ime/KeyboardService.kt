@@ -33,6 +33,7 @@ import kotlin.math.abs
 class KeyboardService : InputMethodService() {
 
     private lateinit var engine: PinyinEngine
+    private lateinit var strokeEngine: StrokeEngine
     private lateinit var rootView: LinearLayout
     private lateinit var candidateBar: LinearLayout
     private lateinit var candidateScroll: HorizontalScrollView
@@ -40,6 +41,20 @@ class KeyboardService : InputMethodService() {
 
     private enum class ShiftState { OFF, ONCE, LOCKED }
     private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD }
+    private enum class InputLayout(val prefValue: String, val label: String) {
+        QWERTY("qwerty", "26键全拼"),
+        T9("t9", "9键九宫格"),
+        STROKE("stroke", "五笔画");
+
+        companion object {
+            fun fromPref(v: String?, legacyT9: Boolean): InputLayout = when (v) {
+                "t9" -> T9
+                "stroke" -> STROKE
+                "qwerty" -> QWERTY
+                else -> if (legacyT9) T9 else QWERTY
+            }
+        }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val composing = StringBuilder()
@@ -51,7 +66,9 @@ class KeyboardService : InputMethodService() {
     private var englishMode = false
     private var numberMode = false
     private var symbolMode = false
-    private var t9Mode = false
+    private var inputLayout = InputLayout.QWERTY
+    private val t9Mode: Boolean get() = inputLayout == InputLayout.T9
+    private val strokeMode: Boolean get() = inputLayout == InputLayout.STROKE
     private var t9LockedSyl = ""
     private var shiftState = ShiftState.OFF
     private var lastShiftTapTime = 0L
@@ -87,11 +104,19 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        t9Mode = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-            .getBoolean("layout_t9", false)
+        val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        inputLayout = InputLayout.fromPref(
+            prefs.getString("input_layout", null),
+            prefs.getBoolean("layout_t9", false)
+        )
         engine = PinyinEngine(this) {
             mainHandler.post {
-                if (composing.isNotEmpty()) updateCandidates()
+                if (composing.isNotEmpty() && !strokeMode) updateCandidates()
+            }
+        }
+        strokeEngine = StrokeEngine(this) {
+            mainHandler.post {
+                if (composing.isNotEmpty() && strokeMode) updateCandidates()
             }
         }
         try {
@@ -1163,24 +1188,26 @@ class KeyboardService : InputMethodService() {
         return btn
     }
 
-    private fun toggleT9Layout() {
+    private fun switchInputLayout(target: InputLayout, enableEnglish: Boolean? = null) {
         if (hasComposing()) commitPinyin()
         cancelMultiTap(commit = true)
-        t9Mode = !t9Mode
+        inputLayout = target
+        if (enableEnglish != null) englishMode = enableEnglish
         t9LockedSyl = ""
         numberMode = false
         symbolMode = false
         getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
             .edit()
-            .putBoolean("layout_t9", t9Mode)
+            .putString("input_layout", target.prefValue)
+            .putBoolean("layout_t9", target == InputLayout.T9)
             .apply()
         buildKeyboard()
         updateCandidates()
-        Toast.makeText(
-            this,
-            if (t9Mode) "已切换为九宫格（9键）" else "已切换为全键盘（26键）",
-            Toast.LENGTH_SHORT
-        ).show()
+        Toast.makeText(this, "已切换为${target.label}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleT9Layout() {
+        switchInputLayout(if (t9Mode) InputLayout.QWERTY else InputLayout.T9)
     }
 
     private fun cancelMultiTap(commit: Boolean) {
@@ -1507,6 +1534,175 @@ class KeyboardService : InputMethodService() {
         keysArea.addView(body, LinearLayout.LayoutParams(-1, -2))
     }
 
+    /** 五笔画输入法 5列×4行 布局（对齐参考图，右下角「发送」跨两行）。 */
+    private fun buildStrokeKeyboard() {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // 左列（56dp）：123 / #@¥ / ABC / 😊
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(56), -2)
+        }
+        leftCol.addView(keyButton("123", w = 0, isFunc = true, textSp = 15f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (hasComposing()) commitPinyin()
+                numberMode = true
+                symbolMode = false
+                buildKeyboard()
+            }
+        })
+        leftCol.addView(keyButton("#@¥", w = 0, isFunc = true, textSp = 14f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (hasComposing()) commitPinyin()
+                symbolMode = true
+                numberMode = false
+                buildKeyboard()
+            }
+        })
+        leftCol.addView(keyButton("ABC", w = 0, isFunc = true, textSp = 14f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                switchInputLayout(InputLayout.QWERTY, enableEnglish = true)
+            }
+        })
+        leftCol.addView(keyButton("😊", w = 0, isFunc = true, textSp = 18f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                switchPanel(PanelMode.EMOJI)
+            }
+        })
+        body.addView(leftCol)
+
+        // 中间 3 列（weight 1）：
+        // 行1：一 丨 丿
+        // 行2：丶 ┐ *
+        // 行3：， 。 ?!、
+        // 行4：空格（支持滑动移光标）
+        val centerCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+
+        fun strokeKey(display: String, code: Char): View = keyButton(
+            label = display,
+            w = 0,
+            isFunc = false,
+            textSp = 22f
+        ).apply {
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                composing.append(code)
+                syncComposingToEditor()
+                updateCandidates()
+            }
+        }
+
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(strokeKey("一", '1'))
+        row1.addView(strokeKey("丨", '2'))
+        row1.addView(strokeKey("丿", '3'))
+        centerCol.addView(row1, LinearLayout.LayoutParams(-1, -2))
+
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(strokeKey("丶", '4'))
+        row2.addView(strokeKey("┐", '5'))
+        row2.addView(strokeKey("*", '*'))
+        centerCol.addView(row2, LinearLayout.LayoutParams(-1, -2))
+
+        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row3.addView(punctKeyView("，", ",", w = 0).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        })
+        row3.addView(punctKeyView("。", ".", w = 0).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        })
+        val multiPunct = TextView(this).apply {
+            text = "?!、"
+            textSize = 16f
+            setTextColor(0xFFEFEFEF.toInt())
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        }
+        attachLongPressTouch(
+            view = multiPunct,
+            previewLabel = "？",
+            optionsProvider = { listOf("！", "？", "、") },
+            defaultIndex = 1,
+            onTap = {
+                if (hasComposing()) commitPinyin()
+                commitTextAndClear("？", trackPrediction = false)
+            },
+            onLongPressChosen = { chosen ->
+                if (hasComposing()) commitPinyin()
+                commitTextAndClear(chosen, trackPrediction = false)
+            }
+        )
+        row3.addView(multiPunct)
+        centerCol.addView(row3, LinearLayout.LayoutParams(-1, -2))
+
+        val row4 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row4.addView(spaceKeyView())
+        centerCol.addView(row4, LinearLayout.LayoutParams(-1, -2))
+        body.addView(centerCol)
+
+        // 右列（64dp）：⌫ / ^_^ / 发送（跨 2 行）
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(64), -2)
+        }
+        rightCol.addView(backspaceButton().apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+        })
+        rightCol.addView(keyButton("^_^", w = 0, isFunc = true, textSp = 15f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                switchPanel(PanelMode.EMOJI)
+            }
+        })
+        rightCol.addView(keyButton("发送", w = 0, isFunc = true, textSp = 15f).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(98)).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                handleEnter()
+            }
+        })
+        body.addView(rightCol)
+
+        keysArea.addView(body, LinearLayout.LayoutParams(-1, -2))
+    }
+
     private fun buildKeyboard() {
         stopBackspaceRepeat()
         cancelLongPress()
@@ -1514,6 +1710,11 @@ class KeyboardService : InputMethodService() {
         dismissKeyPopup()
         t9SideBar = null
         keysArea.removeAllViews()
+
+        if (!numberMode && !symbolMode && strokeMode) {
+            buildStrokeKeyboard()
+            return
+        }
 
         if (!numberMode && !symbolMode && t9Mode) {
             buildT9MainRows()
@@ -1976,10 +2177,12 @@ class KeyboardService : InputMethodService() {
 
     private fun syncComposingToEditor() {
         if (hasComposing()) {
-            currentInputConnection?.setComposingText(
-                selectedPrefix.toString() + composing.toString(),
-                1
-            )
+            val text = if (strokeMode) {
+                strokeEngine.formatStrokes(composing.toString())
+            } else {
+                selectedPrefix.toString() + composing.toString()
+            }
+            currentInputConnection?.setComposingText(text, 1)
         } else {
             currentInputConnection?.finishComposingText()
         }
@@ -2018,6 +2221,12 @@ class KeyboardService : InputMethodService() {
 
     private fun commitPinyin() {
         if (!hasComposing()) return
+        if (strokeMode) {
+            val best = strokeEngine.candidates(composing.toString()).firstOrNull()
+                ?: strokeEngine.formatStrokes(composing.toString())
+            commitTextAndClear(best, trackPrediction = true)
+            return
+        }
         if (composing.isEmpty()) {
             val finalText = selectedPrefix.toString()
             val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString()
@@ -2059,42 +2268,74 @@ class KeyboardService : InputMethodService() {
                 return
             }
 
-            // 键盘空闲态：提供「9键/26键」+「模糊音」快捷开关 + 选词后下一词联想
-            candidateBar.addView(
-                candButton(
-                    label = if (t9Mode) "26键" else "9键",
-                    textColor = 0xFF7DD3FC.toInt()
-                ) {
-                    toggleT9Layout()
-                }.apply { textSize = 12f }
-            )
+            // 键盘空闲态：提供布局切换（26键 / 9键 / 笔画）+ 模糊音开关 + 联想/常用字
+            if (inputLayout != InputLayout.QWERTY) {
+                candidateBar.addView(
+                    candButton("26键", textColor = 0xFF7DD3FC.toInt()) {
+                        switchInputLayout(InputLayout.QWERTY, enableEnglish = false)
+                    }.apply { textSize = 12f }
+                )
+            }
+            if (inputLayout != InputLayout.T9) {
+                candidateBar.addView(
+                    candButton("9键", textColor = 0xFF7DD3FC.toInt()) {
+                        switchInputLayout(InputLayout.T9, enableEnglish = false)
+                    }.apply { textSize = 12f }
+                )
+            }
+            if (inputLayout != InputLayout.STROKE) {
+                candidateBar.addView(
+                    candButton("笔画", textColor = 0xFF7DD3FC.toInt()) {
+                        switchInputLayout(InputLayout.STROKE, enableEnglish = false)
+                    }.apply { textSize = 12f }
+                )
+            }
 
-            val fuzzyOn = engine.fuzzyPinyin
-            candidateBar.addView(
-                candButton(
-                    label = if (fuzzyOn) "模糊:开" else "模糊:关",
-                    textColor = if (fuzzyOn) 0xFFFFD700.toInt() else 0xFF8E8EA8.toInt()
-                ) {
-                    engine.fuzzyPinyin = !engine.fuzzyPinyin
-                    Toast.makeText(
-                        this,
-                        if (engine.fuzzyPinyin) "模糊音已开启 (zh/z, sh/s, n/l, in/ing...)" else "模糊音已关闭",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    updateCandidates()
-                }.apply { textSize = 12f }
-            )
+            if (!strokeMode) {
+                val fuzzyOn = engine.fuzzyPinyin
+                candidateBar.addView(
+                    candButton(
+                        label = if (fuzzyOn) "模糊:开" else "模糊:关",
+                        textColor = if (fuzzyOn) 0xFFFFD700.toInt() else 0xFF8E8EA8.toInt()
+                    ) {
+                        engine.fuzzyPinyin = !engine.fuzzyPinyin
+                        Toast.makeText(
+                            this,
+                            if (engine.fuzzyPinyin) "模糊音已开启 (zh/z, sh/s, n/l, in/ing...)" else "模糊音已关闭",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        updateCandidates()
+                    }.apply { textSize = 12f }
+                )
+            }
 
-            if (lastCommitted.isNotEmpty()) {
-                val preds = engine.nextWordPredictions(lastCommitted)
-                for (p in preds) {
-                    candidateBar.addView(
-                        candButton(p, textColor = 0xFFEFEFEF.toInt()) {
-                            engine.recordSelection("", p, lastCommitted)
-                            commitTextAndClear(p, trackPrediction = true)
-                        }
-                    )
+            val idleWords = when {
+                lastCommitted.isNotEmpty() -> engine.nextWordPredictions(lastCommitted)
+                strokeMode -> strokeEngine.idleSuggestions
+                else -> emptyList()
+            }
+            for (p in idleWords) {
+                candidateBar.addView(
+                    candButton(p, textColor = 0xFFEFEFEF.toInt()) {
+                        if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted)
+                        commitTextAndClear(p, trackPrediction = true)
+                    }
+                )
+            }
+            candidateScroll.post { candidateScroll.scrollTo(0, 0) }
+            return
+        }
+
+        if (strokeMode) {
+            val strokeDisplay = strokeEngine.formatStrokes(composing.toString())
+            candidateBar.addView(
+                candButton(strokeDisplay, textColor = 0xFF7DD3FC.toInt()) {
+                    commitTextAndClear(strokeDisplay, trackPrediction = false)
                 }
+            )
+            val cands = strokeEngine.candidates(composing.toString())
+            for (c in cands) {
+                candidateBar.addView(candButton(c) { commitTextAndClear(c, trackPrediction = true) })
             }
             candidateScroll.post { candidateScroll.scrollTo(0, 0) }
             return
@@ -2161,9 +2402,12 @@ class KeyboardService : InputMethodService() {
         // 同步设置页可能修改过的模糊音与布局偏好
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         engine.fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)
-        val savedT9 = prefs.getBoolean("layout_t9", t9Mode)
-        val layoutChanged = savedT9 != t9Mode
-        t9Mode = savedT9
+        val savedLayout = InputLayout.fromPref(
+            prefs.getString("input_layout", null),
+            prefs.getBoolean("layout_t9", false)
+        )
+        val layoutChanged = savedLayout != inputLayout
+        inputLayout = savedLayout
         if ((panelMode != PanelMode.KEYBOARD || layoutChanged) && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
             buildKeyboard()

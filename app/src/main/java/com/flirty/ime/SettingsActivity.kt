@@ -37,7 +37,8 @@ class SettingsActivity : Activity() {
     private lateinit var flirtLabel: TextView
     private lateinit var flirtSeek: SeekBar
     private lateinit var fuzzySwitch: Switch
-    private lateinit var t9Switch: Switch
+    private var selectedLayout: String = "qwerty"
+    private lateinit var layoutBtns: Map<String, Button>
     private lateinit var testBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,7 +47,8 @@ class SettingsActivity : Activity() {
         val cfg = AiClient.loadConfig(this)
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
-        val t9Enabled = prefs.getBoolean("layout_t9", false)
+        selectedLayout = prefs.getString("input_layout", null)
+            ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(0xFF141420.toInt())
@@ -232,22 +234,40 @@ class SettingsActivity : Activity() {
         fuzzyRow.addView(fuzzySwitch)
         imeCard.addView(fuzzyRow)
 
-        val t9Row = LinearLayout(this).apply {
+        imeCard.addView(fieldLabel("默认键盘布局"))
+        val layoutRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(4), 0, dp(4))
+            }
         }
-        t9Row.addView(TextView(this).apply {
-            text = "默认使用九宫格（9键）拼音布局"
-            textSize = 14f
-            setTextColor(0xFFEFEFEF.toInt())
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        })
-        t9Switch = Switch(this).apply {
-            isChecked = t9Enabled
+        val layoutOptions = listOf("qwerty" to "26键全拼", "t9" to "9键九宫格", "stroke" to "五笔画")
+        val btnMap = LinkedHashMap<String, Button>()
+        for ((key, title) in layoutOptions) {
+            val b = Button(this).apply {
+                text = title
+                isAllCaps = false
+                textSize = 13f
+                setPadding(0, 0, 0, 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    selectedLayout = key
+                    refreshLayoutButtons()
+                }
+            }
+            btnMap[key] = b
+            layoutRow.addView(b)
         }
-        t9Row.addView(t9Switch)
-        imeCard.addView(t9Row)
+        layoutBtns = btnMap
+        refreshLayoutButtons()
+        imeCard.addView(layoutRow)
         root.addView(imeCard)
 
         // 操作按钮行
@@ -347,9 +367,18 @@ class SettingsActivity : Activity() {
         getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
             .edit()
             .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
-            .putBoolean("layout_t9", t9Switch.isChecked)
+            .putString("input_layout", selectedLayout)
+            .putBoolean("layout_t9", selectedLayout == "t9")
             .apply()
         return cfg
+    }
+
+    private fun refreshLayoutButtons() {
+        for ((key, btn) in layoutBtns) {
+            val active = (key == selectedLayout)
+            btn.background = roundedBg(if (active) 0xFFE04D80.toInt() else 0xFF2B2B44.toInt(), 8)
+            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
+        }
     }
 
     private fun refreshUrlPreview() {
