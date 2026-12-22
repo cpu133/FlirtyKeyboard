@@ -2872,7 +2872,7 @@ class KeyboardService : InputMethodService() {
 
     /** 拆分键盘：26 键布局拆成左右两半、中间留缝，双拇指分别打字。 */
     private fun buildSplitKeyboard() {
-        val gap = dp(4)
+        val gap = dp(24)
         val container = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val leftCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2931,7 +2931,7 @@ class KeyboardService : InputMethodService() {
         container.addView(rightCol)
         keysArea.addView(container, LinearLayout.LayoutParams(-1, -2))
 
-        // 底排：左半 [符 123 ， 空格]，右半 [。 EN ⏎]
+        // 底排：左半 [符 123 ， 空格]，右半 [空格 。 EN ⏎]
         val bottomLeft = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2966,6 +2966,7 @@ class KeyboardService : InputMethodService() {
         })
         bottomLeft.addView(punctKeyView(if (englishMode) "," else "，", if (englishMode) "，" else ",", w = 30))
         bottomLeft.addView(spaceKeyView())
+        bottomRight.addView(spaceKeyView())
         bottomRight.addView(punctKeyView(if (englishMode) "." else "。", if (englishMode) "。" else ".", w = 30))
         bottomRight.addView(keyButton(
             label = if (englishMode) "EN" else "中", w = 36, isFunc = true, active = englishMode, textSp = 12f,
@@ -3141,11 +3142,13 @@ class KeyboardService : InputMethodService() {
         lateinit var replyBtn: Button
         lateinit var polishBtn: Button
         lateinit var transBtn: Button
+        val extraAiButtons = mutableListOf<Button>()
 
         fun setAiButtonsEnabled(enabled: Boolean) {
             replyBtn.isEnabled = enabled
             polishBtn.isEnabled = enabled
             transBtn.isEnabled = enabled
+            extraAiButtons.forEach { it.isEnabled = enabled }
         }
 
         replyBtn = Button(this).apply {
@@ -3365,10 +3368,16 @@ class KeyboardService : InputMethodService() {
                 setMargins(0, 0, 0, dp(4))
             }
         }
-        actionRow2.addView(draftAiButton("✍️ 扩写", "扩写中…", palette.aiPolishBg, palette.aiPolishPressed, AiClient::expandDraft, replaceEditor = true))
-        actionRow2.addView(draftAiButton("✂️ 缩写", "缩写中…", palette.aiReplyBg, palette.aiReplyPressed, AiClient::shortenDraft, replaceEditor = true))
+        val expandBtn = draftAiButton("✍️ 扩写", "扩写中…", palette.aiPolishBg, palette.aiPolishPressed, AiClient::expandDraft, replaceEditor = true)
+        val shortenBtn = draftAiButton("✂️ 缩写", "缩写中…", palette.aiReplyBg, palette.aiReplyPressed, AiClient::shortenDraft, replaceEditor = true)
+        extraAiButtons.add(expandBtn)
+        extraAiButtons.add(shortenBtn)
+        actionRow2.addView(expandBtn)
+        actionRow2.addView(shortenBtn)
         if (ctxAiEnabled) {
-            actionRow2.addView(draftAiButton("🖋️ 续写", "续写中…", palette.activeBg, palette.activePressed, AiClient::continueDraft, replaceEditor = false))
+            val contBtn = draftAiButton("🖋️ 续写", "续写中…", palette.activeBg, palette.activePressed, AiClient::continueDraft, replaceEditor = false)
+            extraAiButtons.add(contBtn)
+            actionRow2.addView(contBtn)
         }
         col.addView(actionRow2)
 
@@ -3590,8 +3599,8 @@ class KeyboardService : InputMethodService() {
                         commitTextAndClear("$raw ", trackPrediction = false)
                         lastSpaceTapTime = System.currentTimeMillis()
                     } else {
-                        // 未选汉字时按空格：直接上屏拼音原文
-                        commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
+                        // 中文拼音模式下按空格：上屏首选汉字（按回车才上屏拼音原文）
+                        commitPinyin()
                         lastSpaceTapTime = 0L
                     }
                 } else {
@@ -3819,18 +3828,20 @@ class KeyboardService : InputMethodService() {
                     updateCandidates()
                 }.apply { textSize = 12f }
             )
-            candidateBar.addView(
-                candButton(
-                    label = if (splitMode) "拆分:开" else "拆分",
-                    textColor = if (splitMode) palette.textGold else palette.textHint
-                ) {
-                    splitMode = !splitMode
-                    getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                        .edit().putBoolean("split_keyboard", splitMode).apply()
-                    buildKeyboard()
-                    updateCandidates()
-                }.apply { textSize = 12f }
-            )
+            if (!t9Mode && !strokeMode) {
+                candidateBar.addView(
+                    candButton(
+                        label = if (splitMode) "拆分:开" else "拆分",
+                        textColor = if (splitMode) palette.textGold else palette.textHint
+                    ) {
+                        splitMode = !splitMode
+                        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                            .edit().putBoolean("split_keyboard", splitMode).apply()
+                        buildKeyboard()
+                        updateCandidates()
+                    }.apply { textSize = 12f }
+                )
+            }
 
             if (!strokeMode) {
                 val fuzzyOn = engine.fuzzyPinyin
@@ -3906,19 +3917,6 @@ class KeyboardService : InputMethodService() {
                     )
                 }
             }
-            // 中英混输：拼音串同时给出英文单词候选，点选直接上屏英文
-            if (!t9Mode && !englishMode && composing.length >= 2 &&
-                composing.all { it in 'a'..'z' }
-            ) {
-                for (eng in EnglishDict.candidates(composing.toString(), 3)) {
-                    candidateBar.addView(
-                        candButton("EN:$eng", textColor = palette.textAccent) {
-                            commitTextAndClear("$eng ", trackPrediction = false)
-                            maybeAutoCapEnglish()
-                        }
-                    )
-                }
-            }
             if (isEnglishComposingMode()) {
                 for (eng in EnglishDict.candidates(composing.toString())) {
                     candidateBar.addView(
@@ -3936,7 +3934,9 @@ class KeyboardService : InputMethodService() {
             } else {
                 engine.candidatesWithSpan(composing.toString())
             }
+            val shownLower = HashSet<String>(cands.size)
             for (c in cands) {
+                shownLower.add(c.text.lowercase())
                 candidateBar.addView(
                     candButton(c.text, onLongClick = {
                         val py = if (t9Mode) "" else composing.toString()
@@ -3949,6 +3949,20 @@ class KeyboardService : InputMethodService() {
                         if (removed) updateCandidates()
                     }) { selectCandidate(c) }
                 )
+            }
+            // 中英混输：在中文候选之后补充英文单词候选（去重且保留已选前缀）
+            if (!t9Mode && !englishMode && composing.length >= 2 &&
+                composing.all { it in 'a'..'z' }
+            ) {
+                for (eng in EnglishDict.candidates(composing.toString(), 3)) {
+                    if (shownLower.add(eng.lowercase())) {
+                        candidateBar.addView(
+                            candButton("EN:$eng", textColor = palette.textAccent) {
+                                commitTextAndClear(selectedPrefix.toString() + "$eng ", trackPrediction = false)
+                            }
+                        )
+                    }
+                }
             }
         }
         candidateScroll.post { candidateScroll.scrollTo(0, 0) }
@@ -4006,9 +4020,13 @@ class KeyboardService : InputMethodService() {
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val newHeight = prefs.getString("key_height", "normal") ?: "normal"
         val newOneHand = prefs.getString("one_hand_mode", "off") ?: "off"
-        val sizingChanged = (newHeight != keyHeightMode) || (newOneHand != oneHandMode)
+        val newSplit = prefs.getBoolean("split_keyboard", false)
+        val newCtxAi = prefs.getBoolean("ctx_ai", false)
+        val sizingChanged = (newHeight != keyHeightMode) || (newOneHand != oneHandMode) || (newSplit != splitMode)
         keyHeightMode = newHeight
         oneHandMode = newOneHand
+        splitMode = newSplit
+        ctxAiEnabled = newCtxAi
         hapticEnabled = prefs.getBoolean("haptic_enabled", true)
         val restoredAt = prefs.getLong("backup_restored_at", 0L)
         if (restoredAt != lastBackupRestoredAt) {

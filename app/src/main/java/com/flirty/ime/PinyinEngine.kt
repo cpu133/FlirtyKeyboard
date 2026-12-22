@@ -261,7 +261,7 @@ class PinyinEngine(
             try {
                 val m = LinkedHashMap<String, List<String>>(48000)
                 val buckets = HashMap<Char, ArrayList<Pair<String, List<String>>>>(26)
-                val firstWords = HashMap<Char, ArrayList<String>>(26)
+                val firstWords = HashMap<Char, ArrayList<String>>(2048)
                 val t9Map = HashMap<String, ArrayList<Pair<String, String>>>(48000)
                 val t9Buckets = HashMap<Char, ArrayList<Pair<String, Pair<String, String>>>>(9)
                 appContext.assets.open("words.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
@@ -272,8 +272,15 @@ class PinyinEngine(
                         val list = line.substring(sep + 1).split(',')
                         m[key] = list
                         buckets.getOrPut(key[0]) { ArrayList() }.add(key to list)
-                        val fb = firstWords.getOrPut(key[0]) { ArrayList() }
-                        if (fb.size < 6) fb.addAll(list.take(2))
+                        for (w in list) {
+                            if (w.length >= 2) {
+                                val fb = firstWords.getOrPut(w[0]) { ArrayList() }
+                                if (fb.size < 6) {
+                                    val suffix = w.substring(1)
+                                    if (!fb.contains(suffix)) fb.add(suffix)
+                                }
+                            }
+                        }
                         val t9 = pinyinToT9(key)
                         val t9List = t9Map.getOrPut(t9) { ArrayList() }
                         val firstDigitBucket = t9Buckets.getOrPut(t9[0]) { ArrayList() }
@@ -411,8 +418,8 @@ class PinyinEngine(
         nextWordMap[s]?.forEach { out.add(it) }
         if (s.length >= 2) nextWordMap[s.takeLast(2)]?.forEach { out.add(it) }
         if (s.length >= 1) nextWordMap[s.takeLast(1)]?.forEach { out.add(it) }
-        // 3. 词库兜底：以上屏末尾字开头的高频词
-        wordsByFirst[s.last()]?.forEach { w -> if (w != s) out.add(w) }
+        // 3. 词库兜底：以上屏末尾字开头的高频词（仅取后续字，避免重复末尾字）
+        wordsByFirst[s.last()]?.forEach { suffix -> out.add(suffix) }
         return out.take(limit)
     }
 
@@ -567,10 +574,12 @@ class PinyinEngine(
             }
         }
 
-        // 8. 补充前缀词、缩写词、英文前缀
-        for (w in prefix) addCand(w, n)
-        for (w in abbr) addCand(w, n)
-        for (e in engPrefix) addCand(e, n)
+        // 8. 补充前缀词、缩写词、英文前缀（!segmentable 分支已在上方提前加入）
+        if (segmentable) {
+            for (w in prefix) addCand(w, n)
+            for (w in abbr) addCand(w, n)
+            for (e in engPrefix) addCand(e, n)
+        }
 
         return result.take(limit)
     }
