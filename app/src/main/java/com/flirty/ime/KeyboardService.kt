@@ -656,9 +656,25 @@ class KeyboardService : InputMethodService() {
     private fun performBackspace() {
         when {
             composing.isNotEmpty() -> {
-                composing.deleteCharAt(composing.length - 1)
-                if (sessionPinyin.isNotEmpty()) {
-                    sessionPinyin.deleteCharAt(sessionPinyin.length - 1)
+                // 光标可能停在组合区中间（如 cheshi 的 h/e 之间），按光标位置删而不是固定删末尾
+                val ic = currentInputConnection
+                var cutFromEnd = 1
+                if (ic != null) {
+                    val total = selectedPrefix.length + composing.length
+                    val sel = try { ic.getSelection() } catch (_: Throwable) { null }
+                    if (sel != null && sel.isNotEmpty()) {
+                        val fromEnd = total - sel[0]
+                        if (fromEnd in 1..total) cutFromEnd = fromEnd
+                    }
+                }
+                if (cutFromEnd <= selectedPrefix.length) {
+                    selectedPrefix.deleteCharAt(selectedPrefix.length - cutFromEnd)
+                    if (selectedPrefix.isEmpty()) sessionPinyin.clear()
+                } else {
+                    composing.deleteCharAt(composing.length - (cutFromEnd - selectedPrefix.length))
+                    if (cutFromEnd == 1 && sessionPinyin.isNotEmpty()) {
+                        sessionPinyin.deleteCharAt(sessionPinyin.length - 1)
+                    }
                 }
                 if (t9LockedSyl.isNotEmpty() && composing.length < t9LockedSyl.length) {
                     t9LockedSyl = ""
