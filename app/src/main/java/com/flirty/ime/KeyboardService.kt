@@ -105,6 +105,10 @@ class KeyboardService : InputMethodService() {
     private var lastReplyResults: List<Pair<String, String>> = emptyList()
     private var lastWriteResults: List<Pair<String, String>> = emptyList()
     private var lastWriteReplace: Boolean = true
+    private var editorSelStart: Int = -1
+    private var editorSelEnd: Int = -1
+    private var editorCandStart: Int = -1
+    private var editorCandEnd: Int = -1
 
     private val pairedPunct: Map<String, String> = mapOf(
         "（" to "（）",
@@ -656,23 +660,35 @@ class KeyboardService : InputMethodService() {
     private fun performBackspace() {
         when {
             composing.isNotEmpty() -> {
-                // 光标可能停在组合区中间（如 cheshi 的 h/e 之间），按光标位置删而不是固定删末尾
-                val ic = currentInputConnection
-                var cutFromEnd = 1
-                if (ic != null) {
-                    val total = selectedPrefix.length + composing.length
-                    val sel: IntArray? = try { ic.getSelection() } catch (_: Throwable) { null }
-                    if (sel != null && sel.isNotEmpty()) {
-                        val fromEnd = total - sel[0]
-                        if (fromEnd in 1..total) cutFromEnd = fromEnd
-                    }
+                // 优先按 onUpdateSelection 追踪的组合区相对光标位置删除（如 che|shi 删 e），默认删末尾
+                val total = selectedPrefix.length + composing.length
+                val relCursor = if (
+                    !strokeMode &&
+                    editorCandStart >= 0 &&
+                    editorCandEnd >= editorCandStart &&
+                    editorCandEnd - editorCandStart == total &&
+                    editorSelStart == editorSelEnd &&
+                    editorSelStart in editorCandStart..editorCandEnd
+                ) {
+                    editorSelStart - editorCandStart
+                } else {
+                    total
                 }
-                if (cutFromEnd <= selectedPrefix.length) {
-                    selectedPrefix.deleteCharAt(selectedPrefix.length - cutFromEnd)
+                if (relCursor == 0) {
+                    // 光标位于组合串最前：删除组合串之前的正文字符
+                    sendKeyDownUp(KeyEvent.KEYCODE_DEL)
+                    return
+                }
+                val delIdx = relCursor - 1
+                if (delIdx < selectedPrefix.length) {
+                    selectedPrefix.deleteCharAt(delIdx)
                     if (selectedPrefix.isEmpty()) sessionPinyin.clear()
                 } else {
-                    composing.deleteCharAt(composing.length - (cutFromEnd - selectedPrefix.length))
-                    if (cutFromEnd == 1 && sessionPinyin.isNotEmpty()) {
+                    val compIdx = delIdx - selectedPrefix.length
+                    composing.deleteCharAt(compIdx)
+                    if (selectedPrefix.isEmpty() && compIdx < sessionPinyin.length) {
+                        sessionPinyin.deleteCharAt(compIdx)
+                    } else if (compIdx == composing.length && sessionPinyin.isNotEmpty()) {
                         sessionPinyin.deleteCharAt(sessionPinyin.length - 1)
                     }
                 }
@@ -680,6 +696,14 @@ class KeyboardService : InputMethodService() {
                     t9LockedSyl = ""
                 }
                 syncComposingToEditor()
+                // 若删的是组合串中间字符，保持光标停留在删除处以便连续退格
+                if (delIdx < total - 1 && editorCandStart >= 0 && hasComposing()) {
+                    val newPos = editorCandStart + delIdx
+                    currentInputConnection?.setSelection(newPos, newPos)
+                    editorSelStart = newPos
+                    editorSelEnd = newPos
+                    editorCandEnd = editorCandStart + (selectedPrefix.length + composing.length)
+                }
                 updateT9SideBar()
                 updateCandidates()
             }
@@ -4463,6 +4487,10 @@ class KeyboardService : InputMethodService() {
         t9LockedSyl = ""
         lastCommitted = ""
         lastContext = ""
+        editorSelStart = -1
+        editorSelEnd = -1
+        editorCandStart = -1
+        editorCandEnd = -1
 
         // 同步设置页偏好（主题、键高、单手模式、模糊音、默认布局、快捷短语）
         val newPalette = ThemeColors.resolvePalette(this)
@@ -4569,6 +4597,21 @@ class KeyboardService : InputMethodService() {
         }
         updateTopBarButtons()
         updateCandidates()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        editorSelStart = newSelStart
+        editorSelEnd = newSelEnd
+        editorCandStart = candidatesStart
+        editorCandEnd = candidatesEnd
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
