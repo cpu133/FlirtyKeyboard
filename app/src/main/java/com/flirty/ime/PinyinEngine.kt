@@ -57,6 +57,10 @@ class PinyinEngine(
     @Volatile
     private var wordsByFirstChar: Map<Char, List<Pair<String, List<String>>>> = emptyMap()
 
+    /** 首字 -> 高频词（联想兜底用） */
+    @Volatile
+    private var wordsByFirst: Map<Char, List<String>> = emptyMap()
+
     /** 九宫格（T9）索引：数字串 -> 合法音节列表（按常用度排序）。 */
     private val t9Syllables: Map<String, List<String>> = run {
         val map = HashMap<String, ArrayList<String>>()
@@ -257,6 +261,7 @@ class PinyinEngine(
             try {
                 val m = LinkedHashMap<String, List<String>>(48000)
                 val buckets = HashMap<Char, ArrayList<Pair<String, List<String>>>>(26)
+                val firstWords = HashMap<Char, ArrayList<String>>(26)
                 val t9Map = HashMap<String, ArrayList<Pair<String, String>>>(48000)
                 val t9Buckets = HashMap<Char, ArrayList<Pair<String, Pair<String, String>>>>(9)
                 appContext.assets.open("words.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
@@ -267,6 +272,8 @@ class PinyinEngine(
                         val list = line.substring(sep + 1).split(',')
                         m[key] = list
                         buckets.getOrPut(key[0]) { ArrayList() }.add(key to list)
+                        val fb = firstWords.getOrPut(key[0]) { ArrayList() }
+                        if (fb.size < 6) fb.addAll(list.take(2))
                         val t9 = pinyinToT9(key)
                         val t9List = t9Map.getOrPut(t9) { ArrayList() }
                         val firstDigitBucket = t9Buckets.getOrPut(t9[0]) { ArrayList() }
@@ -281,6 +288,7 @@ class PinyinEngine(
                 }
                 words = m
                 wordsByFirstChar = buckets
+                wordsByFirst = firstWords
                 t9Words = t9Map
                 t9WordsByFirstDigit = t9Buckets
                 onWordsLoaded?.invoke()
@@ -403,6 +411,8 @@ class PinyinEngine(
         nextWordMap[s]?.forEach { out.add(it) }
         if (s.length >= 2) nextWordMap[s.takeLast(2)]?.forEach { out.add(it) }
         if (s.length >= 1) nextWordMap[s.takeLast(1)]?.forEach { out.add(it) }
+        // 3. 词库兜底：以上屏末尾字开头的高频词
+        wordsByFirst[s.last()]?.forEach { w -> if (w != s) out.add(w) }
         return out.take(limit)
     }
 
@@ -528,6 +538,9 @@ class PinyinEngine(
             val corrected = correctTypoCandidates(lower)
             for (e in engExact) addCand(e, n)
             for (c in corrected) addCand(c, n)
+            // 部分输入（如 zhich）：前缀词/缩写词提前出现
+            for (w in prefix) addCand(w, n)
+            for (w in abbr) addCand(w, n)
             for (e in engPrefix) addCand(e, n)
         }
 

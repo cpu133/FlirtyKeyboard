@@ -693,7 +693,8 @@ class KeyboardService : InputMethodService() {
 
     private fun handleEnter() {
         if (hasComposing()) {
-            commitPinyin()
+            // 未选汉字时按回车：直接上屏拼音原文
+            commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
             return
         }
         if (lastCommitted.isNotEmpty() || lastDeletedText.isNotEmpty()) {
@@ -3389,7 +3390,8 @@ class KeyboardService : InputMethodService() {
                         commitTextAndClear("$raw ", trackPrediction = false)
                         lastSpaceTapTime = System.currentTimeMillis()
                     } else {
-                        commitPinyin()
+                        // 未选汉字时按空格：直接上屏拼音原文
+                        commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
                         lastSpaceTapTime = 0L
                     }
                 } else {
