@@ -156,7 +156,7 @@ object AiClient {
             幽默|回复内容
             直球|回复内容
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 240)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("温柔", "幽默", "直球"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
@@ -173,7 +173,7 @@ object AiClient {
             幽默|改写内容
             暧昧|改写内容
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 260)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("高情商", "幽默", "暧昧"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
@@ -182,7 +182,7 @@ object AiClient {
     /** 测试 AI 连接是否正常。 */
     fun testConnection(cfg: AiConfig): Pair<Boolean, String> {
         if (!cfg.isConfigured()) return false to "请先填写服务器地址和 API Key"
-        val (raw, err) = callChat(cfg, "只回复两个字：正常", maxTokens = 24)
+        val (raw, err) = callChat(cfg, "只回复两个字：正常", maxTokens = 200)
         return if (raw != null) {
             true to "连接成功（模型回复：${raw.take(20)}）"
         } else {
@@ -241,7 +241,7 @@ object AiClient {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15000
-                readTimeout = 30000
+                readTimeout = 60000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
@@ -260,7 +260,15 @@ object AiClient {
                 .getJSONObject("message")
                 .getString("content")
                 .trim()
-            if (content.isNotEmpty()) content to null else null to "AI 返回为空"
+            if (content.isNotEmpty()) {
+                content to null
+            } else {
+                // 思考型模型可能把 token 全花在推理上导致正文为空：放宽上限重试一次
+                if (maxTokens < 1600) {
+                    return callChat(cfg, prompt, maxTokens = 1600)
+                }
+                null to "AI 返回为空（思考耗尽），再点一次或调低温度"
+            }
         } catch (e: Throwable) {
             null to "AI 请求异常: ${e.javaClass.simpleName} ${e.message.orEmpty().take(40)}"
         } finally {
