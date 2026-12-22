@@ -32,6 +32,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -3255,6 +3256,78 @@ class KeyboardService : InputMethodService() {
         return row
     }
 
+    /** 统一 AI 加载中卡片：旋转 ProgressBar + 动态读秒，让用户清晰看到正在请求且未卡死。 */
+    private fun aiLoadingCard(actionTitle: String, detail: String = "模型思考中，请稍候"): Pair<View, () -> Unit> {
+        val startMs = System.currentTimeMillis()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = makeKeyBg(palette.aiCardBg, palette.aiCardBg)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(3), 0, dp(4))
+            }
+        }
+        card.addView(ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                setMargins(0, 0, dp(10), 0)
+            }
+        })
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val titleTv = TextView(this).apply {
+            text = "🤖 AI 正在${actionTitle}…"
+            textSize = 13.5f
+            setTextColor(palette.textGold)
+        }
+        val subTv = TextView(this).apply {
+            text = "已耗时 0s · $detail"
+            textSize = 11.5f
+            setTextColor(palette.textHint)
+            setPadding(0, dp(2), 0, 0)
+        }
+        textCol.addView(titleTv)
+        textCol.addView(subTv)
+        card.addView(textCol)
+
+        var stopped = false
+        val tick = object : Runnable {
+            override fun run() {
+                if (stopped) return
+                val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
+                subTv.text = "已耗时 ${sec}s · $detail"
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+        mainHandler.postDelayed(tick, 1000L)
+        val stopTimer = {
+            stopped = true
+            mainHandler.removeCallbacks(tick)
+        }
+        card.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                stopTimer()
+            }
+        })
+        return card to stopTimer
+    }
+
+    /** 统一 AI 错误提示卡片，留在结果区避免 Toast 一闪而过。 */
+    private fun aiErrorCard(message: String): View = TextView(this).apply {
+        text = "❌ $message"
+        textSize = 12.5f
+        setTextColor(palette.dangerText)
+        background = makeKeyBg(palette.funcBg, palette.funcBg)
+        setPadding(dp(10), dp(8), dp(10), dp(8))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(0, dp(3), 0, dp(4))
+        }
+    }
+
     /** Tab 1：AI 回话（剪贴板回话 + 截屏/选图识图 + 宽敞回复卡片区）。 */
     private fun buildFlirtReplyTab(cfg: AiConfig): View {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -3347,19 +3420,36 @@ class KeyboardService : InputMethodService() {
                 return@setOnClickListener
             }
             aiBusy = true
-            replyBtn.text = "思考中…"
+            replyBtn.text = "⏳ 思考中…"
+            replyBtn.setTextColor(palette.textGold)
             replyBtn.isEnabled = false
+            screenBtn.isEnabled = false
+            screenBtn.alpha = 0.45f
+            pickImgBtn.isEnabled = false
+            pickImgBtn.alpha = 0.45f
+            resultsBox.removeAllViews()
+            val (loadingView, stopTimer) = aiLoadingCard("生成回复", "模型：${liveCfg.model}")
+            resultsBox.addView(loadingView)
             Thread {
                 val (list, err) = AiClient.generateReplies(liveCfg, ctx)
                 mainHandler.post {
+                    stopTimer()
                     aiBusy = false
                     replyBtn.text = "📋 剪贴板回复"
+                    replyBtn.setTextColor(palette.textPrimary)
                     replyBtn.isEnabled = true
+                    screenBtn.isEnabled = !ScreenReplyBus.busy
+                    screenBtn.alpha = 1f
+                    pickImgBtn.isEnabled = !ScreenReplyBus.busy
+                    pickImgBtn.alpha = 1f
                     if (list.isNotEmpty()) {
                         lastReplyResults = list
                         renderReplyItems(list)
                     } else {
-                        Toast.makeText(this@KeyboardService, err ?: "AI 调用失败，再点一次", Toast.LENGTH_LONG).show()
+                        val msg = err ?: "AI 调用失败，再点一次"
+                        resultsBox.removeAllViews()
+                        resultsBox.addView(aiErrorCard(msg))
+                        Toast.makeText(this@KeyboardService, msg, Toast.LENGTH_LONG).show()
                     }
                 }
             }.start()
@@ -3500,12 +3590,18 @@ class KeyboardService : InputMethodService() {
         }
 
         val allBtns = mutableListOf<Button>()
-        fun setAllEnabled(enabled: Boolean) {
-            allBtns.forEach { it.isEnabled = enabled }
+        var emptyHintView: TextView? = null
+        fun setAllEnabled(enabled: Boolean, activeBtn: Button? = null) {
+            for (b in allBtns) {
+                b.isEnabled = enabled
+                b.alpha = if (enabled || b === activeBtn) 1f else 0.4f
+                if (enabled) b.setTextColor(palette.textPrimary)
+            }
         }
         fun writeBtn(
             label: String,
             busy: String,
+            actionTitle: String,
             bg: Int,
             pressed: Int,
             call: (AiConfig, String) -> Pair<List<Pair<String, String>>, String?>,
@@ -3542,10 +3638,16 @@ class KeyboardService : InputMethodService() {
                 aiBusy = true
                 val btn = this
                 btn.text = busy
-                setAllEnabled(false)
+                btn.setTextColor(palette.textGold)
+                setAllEnabled(false, activeBtn = btn)
+                emptyHintView?.visibility = View.GONE
+                resultsBox.removeAllViews()
+                val (loadingView, stopTimer) = aiLoadingCard(actionTitle, "模型：${liveCfg.model}")
+                resultsBox.addView(loadingView)
                 Thread {
                     val (list, err) = call(liveCfg, draft)
                     mainHandler.post {
+                        stopTimer()
                         aiBusy = false
                         btn.text = label
                         setAllEnabled(true)
@@ -3554,7 +3656,10 @@ class KeyboardService : InputMethodService() {
                             lastWriteReplace = replaceEditor
                             renderWriteItems(list, replaceEditor)
                         } else {
-                            Toast.makeText(this@KeyboardService, err ?: "AI 调用失败，再点一次", Toast.LENGTH_LONG).show()
+                            val msg = err ?: "AI 调用失败，再点一次"
+                            resultsBox.removeAllViews()
+                            resultsBox.addView(aiErrorCard(msg))
+                            Toast.makeText(this@KeyboardService, msg, Toast.LENGTH_LONG).show()
                         }
                     }
                 }.start()
@@ -3567,17 +3672,17 @@ class KeyboardService : InputMethodService() {
                 setMargins(0, 0, 0, dp(4))
             }
         }
-        val bPolish = writeBtn("✨润色", "润色…", palette.aiPolishBg, palette.aiPolishPressed, AiClient::polishDraft, true)
-        val bTrans = writeBtn("🌐互译", "翻译…", palette.activeBg, palette.activePressed, AiClient::translateDraft, true)
-        val bExpand = writeBtn("✍️扩写", "扩写…", palette.aiPolishBg, palette.aiPolishPressed, AiClient::expandDraft, true)
-        val bShorten = writeBtn("✂️缩写", "缩写…", palette.aiReplyBg, palette.aiReplyPressed, AiClient::shortenDraft, true)
+        val bPolish = writeBtn("✨润色", "⏳润色", "润色草稿", palette.aiPolishBg, palette.aiPolishPressed, AiClient::polishDraft, true)
+        val bTrans = writeBtn("🌐互译", "⏳翻译", "中英互译", palette.activeBg, palette.activePressed, AiClient::translateDraft, true)
+        val bExpand = writeBtn("✍️扩写", "⏳扩写", "扩写草稿", palette.aiPolishBg, palette.aiPolishPressed, AiClient::expandDraft, true)
+        val bShorten = writeBtn("✂️缩写", "⏳缩写", "精简缩写", palette.aiReplyBg, palette.aiReplyPressed, AiClient::shortenDraft, true)
         allBtns.addAll(listOf(bPolish, bTrans, bExpand, bShorten))
         btnRow.addView(bPolish)
         btnRow.addView(bTrans)
         btnRow.addView(bExpand)
         btnRow.addView(bShorten)
         if (ctxAiEnabled) {
-            val bCont = writeBtn("🖋️续写", "续写…", palette.activeBg, palette.activePressed, AiClient::continueDraft, false)
+            val bCont = writeBtn("🖋️续写", "⏳续写", "续写下文", palette.activeBg, palette.activePressed, AiClient::continueDraft, false)
             allBtns.add(bCont)
             btnRow.addView(bCont)
         }
@@ -3601,7 +3706,7 @@ class KeyboardService : InputMethodService() {
         if (lastWriteResults.isNotEmpty()) {
             renderWriteItems(lastWriteResults, lastWriteReplace)
         } else {
-            content.addView(TextView(this).apply {
+            val hintTv = TextView(this).apply {
                 text = if (draftPreview.isEmpty()) {
                     "💡 先在输入框写一句话，再点上方「润色 / 互译 / 扩写 / 缩写」"
                 } else {
@@ -3611,7 +3716,9 @@ class KeyboardService : InputMethodService() {
                 setTextColor(palette.textHint)
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(20), dp(8), dp(8))
-            })
+            }
+            emptyHintView = hintTv
+            content.addView(hintTv)
         }
         content.addView(resultsBox)
         scroll.addView(content)
@@ -3827,19 +3934,27 @@ class KeyboardService : InputMethodService() {
                 } else ""
                 val sceneName = if (targetCat == smartCat) "顺着对方消息自然接话撩人" else targetCat
                 aiBusy = true
-                genBtn.text = "现编中…"
+                genBtn.text = "⏳ 现编中…"
+                genBtn.setTextColor(palette.textGold)
                 genBtn.isEnabled = false
+                val (loadingView, stopTimer) = aiLoadingCard("现编「$targetCat」", "模型：${liveCfg.model}")
+                listBox.addView(loadingView, 0)
                 Thread {
                     val (items, err) = AiClient.generateFlirtPhrases(liveCfg, sceneName, ctxForAi, count = 5)
                     mainHandler.post {
+                        stopTimer()
                         aiBusy = false
                         genBtn.text = "🔄 AI 换一批"
+                        genBtn.setTextColor(palette.textPrimary)
                         genBtn.isEnabled = true
                         if (items.isNotEmpty()) {
                             FlirtBank.saveDynamicForCategory(this@KeyboardService, targetCat, items)
                             if (selectedFlirtCat == targetCat) renderCurrentCategory()
                         } else {
-                            Toast.makeText(this@KeyboardService, err ?: "生成失败，请重试", Toast.LENGTH_LONG).show()
+                            val msg = err ?: "生成失败，请重试"
+                            listBox.removeView(loadingView)
+                            listBox.addView(aiErrorCard(msg), 0)
+                            Toast.makeText(this@KeyboardService, msg, Toast.LENGTH_LONG).show()
                         }
                     }
                 }.start()
