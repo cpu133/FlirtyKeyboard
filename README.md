@@ -1,11 +1,15 @@
 # FlirtyKeyboard（撩撩输入法）
 
-一个会撩、轻巧且可作主力使用的 Android 中文输入法：支持 **26 键全拼 / 9 键九宫格 / 五笔画** 三种输入布局、**截屏识图 AI 回话**、多风格润色与中英互译，纯 Kotlin 实现，无多余第三方依赖。
+[![GitHub Downloads](https://img.shields.io/github/downloads/cpu133/FlirtyKeyboard/total?label=Total%20Downloads&color=ff6b9a)](https://github.com/cpu133/FlirtyKeyboard/releases)
+[![Latest Release](https://img.shields.io/github/v/release/cpu133/FlirtyKeyboard?label=Latest&color=2563eb)](https://github.com/cpu133/FlirtyKeyboard/releases/latest)
+[![Platform](https://img.shields.io/badge/Android-7.0%2B-3ddc84)](#安装)
+
+一个会撩、轻巧且可作主力使用的 Android 中文输入法：支持 **26 键全拼 / 拆分键盘 / 9 键九宫格 / 五笔画**、**截屏 & 选图识图 AI 回话**、**AI 帮写（润色 / 互译 / 扩写 / 缩写 / 续写）** 与 **AI 动态现编情话库**，纯 Kotlin 实现，无多余第三方依赖。
 
 ## 核心功能
 
 - **多布局输入**（空闲候选栏或设置页一键切换）：
-  - **26 键全拼**：分段选词、整句 DP 候选、**智能拼写纠错**（相邻字母颠倒/邻键误触，如 `nihoa`→`你好`）、**12 项细粒度模糊拼音设置**（`z=zh, c=ch, s=sh, an=ang, en=eng, in=ing, l=n, f=h, r=l, k=g, ian=iang, uan=uang`）、个人词频自学习（持久化 + **长按候选词删词**）、选词后下一词联想、中英混输
+  - **26 键全拼 & 拆分键盘**：分段选词、整句 DP 候选、部分输入前缀/缩写词提前（如 `zhich`→`支持`）、**智能拼写纠错**（相邻字母颠倒/邻键误触，如 `nihoa`→`你好`）、**12 项细粒度模糊拼音设置**（`z=zh, c=ch, s=sh, an=ang, en=eng, in=ing, l=n, f=h, r=l, k=g, ian=iang, uan=uang`）、个人词频自学习（持久化 + **长按候选词删词**）、选词后下一词联想（含词库首字兜底）、中英混输（空格选首选汉字，回车直出拼音原文）；支持大屏 **左右拆分键盘**（双拇指左右双空格）
   - **9 键九宫格（T9）**：整句 T9 拼音 + 左侧动态音节筛选栏 + 9 键英文连按（multi-tap）+ 长按直选数字/字母
   - **五笔画（Wubihua）**：`一 丨 丿 丶 ┐` + `*` 通配符匹配，5 列 × 4 行经典布局，7,896 规范字笔画库
   - **3×4 大号九宫格数字键盘**：计算器式大键布局，输手机号/验证码/金额更顺手
@@ -25,17 +29,14 @@
 - **表情与剪贴板**：
   - 分类 Emoji / 颜文字面板（支持 **「最近使用」置顶** 与内置退格键）
   - 剪贴板历史（自动收录最近 20 条，支持点击粘贴、一键清空、一键带入 AI 回话）
-- **聊骚面板 & AI 能力**（需配置 OpenAI 兼容接口）：
-  - 分类情话库、触发词神回复、智能改写
-  - **AI 人设预设一键切换**：`默认自然 / 幽默暖男 / 高冷拉扯 / 甜妹撒娇 / 职场高情商`
-  - **「🤖 3条回复」**：读取对方消息，一次生成 `温柔 / 幽默 / 直球` 3 条候选，点选上屏
-  - **「✨ 润色」**：读取输入框草稿，一键改写为 3 条高情商版本，点击直接替换
-  - **「🌐 互译」**：自动识别中/英文草稿，一键生成 3 种语气地道译文，点击直接替换
-  - **「📸 截屏发给 AI 生成 3 条回复」**：单次截屏发给视觉大模型，结合完整聊天画面直接生成 3 条回复
+- **聊骚面板 & AI 能力**（需配置 OpenAI 兼容接口；固定顶栏 3 Tab 分页，所有 AI 请求自带 **旋转加载圈 + 动态读秒** 与错误卡片反馈）：
+  - **🤖 回话 Tab**：精简人设胶囊（`默认自然 / 幽默暖男 / 高冷拉扯 / 甜妹撒娇 / 职场高情商`）+ 撩度/温度快捷入口；支持 **📋 剪贴板回复**（温柔 / 幽默 / 直球 3 条）、**📸 截屏回话**（Android 14+ 默认全屏授权、自动跳过首帧黑屏）与 **🖼️ 选图回话**（免存储权限从相册挑图），带缩略图/进度回显且切回聊天框自动展开结果
+  - **✍️ 帮写 Tab**：针对当前输入框草稿一键 **✨ 润色**、**🌐 中英互译**、**✍️ 扩写**、**✂️ 缩写**，以及可在设置页开启的 **🖋️ 上下文续写**
+  - **💘 动态情话 Tab**：横向场景分类胶囊（`⭐ 收藏`、`🔥 顺着聊`、土味情话、日常关心、幽默接梗、暧昧升级、夸奖、撒娇卖乖、约见面、深夜情感），支持按当前场景/人设/撩度 **🔄 AI 换一批**（自动本地缓存、离线回落词库）；任意卡片可一键 **☆/★ 收藏**，`⭐ 收藏` 支持 **＋ 收录输入框** 自建私藏情话与长按删除
 - **内置设置页（`SettingsActivity`）与数据备份**：
-  - 配置服务器地址、端口号、API Key、模型名称，支持实时 URL 预览与 **一键测试连接**
-  - 支持调节 **模型温度（0.0–1.5）**、**撩骚程度（1–5 档）**、**AI 人设**、**主题 / 键高 / 单手 / 默认布局 / 按键震动开关 / 12 项模糊拼音详细设置 / 快捷短语**
-  - **配置与个人词库导出/导入**：基于系统文件选择器（SAF）一键备份/恢复 `flirty_keyboard_backup.json`（恢复后立即热重载词频）
+  - 配置服务器地址、端口号、API Key、模型名称，支持 **一键拉取服务端 `/v1/models` 列表弹窗选模型**、实时 URL 预览与 **一键测试连接**
+  - 支持调节 **模型温度（0.0–1.5）**、**撩骚程度（1–5 档）**、**AI 人设**、**上下文联想（AI 续写按钮）开关**、**主题 / 键高 / 单手 / 默认布局 / 按键震动开关 / 12 项模糊拼音详细设置 / 快捷短语**
+  - **配置与个人词库导出/导入**：基于系统文件选择器（SAF）一键备份/恢复 `flirty_keyboard_backup.json`（含个人词频、收藏情话、AI 缓存情话与全部设置，恢复后立即热重载）
 
 ## 安装
 
@@ -63,13 +64,13 @@ model=your-model
 ## 使用限制与注意事项
 
 - **模型能力要求**：
-  - 文本功能（「3条回复」「润色」「互译」）兼容任意支持 OpenAI `/v1/chat/completions` 格式的文本模型。
-  - **「📸 截屏发给 AI」要求所配置模型支持多模态视觉（Vision / `image_url`）输入**（例如 Qwen-VL / Qwen3.5+ 多模态 / GPT-4o / Gemini 等）；若配置的是纯文本模型，接口通常会返回 HTTP 400/422 提示不支持图片。
+  - 文本功能（「剪贴板回复」「润色」「互译」「扩写」「缩写」「续写」「AI 换一批情话」）兼容任意支持 OpenAI `/v1/chat/completions` 格式的文本模型。
+  - **「📸 截屏回话 / 🖼️ 选图回话」要求所配置模型支持多模态视觉（Vision / `image_url`）输入**（例如 Qwen-VL / Qwen3.5+ 多模态 / GPT-4o / Gemini 等）；若配置的是纯文本模型，接口通常会返回 HTTP 400/422 提示不支持图片。
 - **思考型（Reasoning）模型说明**：
   - 思考型模型响应相对较慢（客户端已将读取超时放宽至 60s），且可能消耗较多推理 token；客户端已内置 `<think>` 标签剥离与正文为空自动扩容重试（最高 `max_tokens = 1600`），如仍偶发超时或返回为空，建议适当调低温度或更换响应更快的非深度思考模型。
 - **截屏权限与系统限制**：
-  - 截屏使用 Android 官方 `MediaProjection` 机制（免 Root），受 Android 14+ 安全策略限制，每次点击截屏需在系统弹窗中确认授权，抓取单帧后会自动释放权限并关闭前台服务。
-  - 若目标应用开启了防截屏标记（`FLAG_SECURE`，如部分银行/隐私页面），系统会返回黑屏，无法识别画面文字。
+  - 截屏使用 Android 官方 `MediaProjection` 机制（免 Root），受 Android 14+ 安全策略限制，每次点击截屏需在系统弹窗中确认授权，抓取有效画面帧后会自动释放权限并关闭前台服务（已自动跳过首帧黑屏缓冲）。
+  - 若目标应用开启了防截屏标记（`FLAG_SECURE`，如部分银行/隐私页面），系统录屏会返回黑屏，此时可改用手机系统截屏后点击面板中的 **「🖼️ 选图回话」**。
 - **语音输入依赖**：
   - 语音输入基于 Android 系统内置 `SpeechRecognizer`，首次使用会申请麦克风权限（`RECORD_AUDIO`），且要求设备已安装系统语音识别服务（如 Google 语音服务或厂商内置语音引擎）。
 - **隐私与网络**：
@@ -88,7 +89,7 @@ python gen_dict.py --top 60000  # 自定义词库上限
 ## 构建与发布
 
 - 本地：`gradle assembleDebug`（JDK 17，AGP 8.1.4 / Gradle 8.4）
-- 云端：推送至 `main` 或手动触发 GitHub Actions，自动构建并按 `app/build.gradle` 中的 `versionName` 发布 Release（如 `FlirtyKeyboard v3.0`）
+- 云端：推送至 `main` 或手动触发 GitHub Actions，自动构建并按 `app/build.gradle` 中的 `versionName` 发布 Release（如 `FlirtyKeyboard v4.1`）；支持通过 GitHub Secrets（`KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`）注入固定签名证书，保证后续版本可直接覆盖安装免卸载
 
 ## 项目结构
 
@@ -105,13 +106,14 @@ app/src/main/java/com/flirty/ime/
   FuzzySettingsActivity.kt            模糊拼音独立设置页
   EnglishDict.kt                      英文模式高频词前缀补全词库
   StrokeEngine.kt                     五笔画 + 通配符匹配引擎
-  AiClient.kt                         AI 配置、人设、3 风格回复、润色、互译、视觉识图
-  ScreenCaptureActivity.kt            单次截屏透明授权中转页
-  ScreenCaptureService.kt             Android 14+ mediaProjection 单帧截屏前台服务
+  AiClient.kt                         AI 配置、模型列表拉取、人设、回话/帮写/动态情话/视觉识图
+  ScreenCaptureActivity.kt            单次截屏透明授权中转页（独立 taskAffinity）
+  ScreenCaptureService.kt             Android 14+ mediaProjection 单帧截屏前台服务（自动跳黑帧）
+  ImagePickActivity.kt                免权限相册选图透明中转页（SAF 图片压缩与识图）
   VoicePermissionActivity.kt          语音输入麦克风权限透明中转页
   ThemeColors.kt                      浅色 / 深色 / 跟随系统配色方案
   QuickPhrases.kt                     快捷短语（常用语）管理与匹配
-  FlirtBank.kt                        情话库 / 触发词 / 智能改写
+  FlirtBank.kt                        动态情话缓存 / 个人收藏 / 本地词库 / 触发词 / 智能改写
   EmojiBank.kt                        Emoji 与颜文字库
   SettingsActivity.kt                 App 内设置页与 JSON 备份/恢复
 ```
