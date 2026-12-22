@@ -105,45 +105,47 @@ class ImagePickActivity : Activity() {
         }.start()
     }
 
-    private fun decodeAndCompressToBase64(ctx: android.content.Context, uri: Uri): String? = try {
-        val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, optsBounds) }
-        val origW = optsBounds.outWidth
-        val origH = optsBounds.outHeight
-        if (origW <= 0 || origH <= 0) return null
+    private fun decodeAndCompressToBase64(ctx: android.content.Context, uri: Uri): String? {
+        return try {
+            val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, optsBounds) }
+            val origW = optsBounds.outWidth
+            val origH = optsBounds.outHeight
+            if (origW <= 0 || origH <= 0) return null
 
-        val maxDim = 960
-        var sample = 1
-        while (origW / sample > maxDim * 2 || origH / sample > maxDim * 2) {
-            sample *= 2
-        }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val decoded = ctx.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
+            val maxDim = 960
+            var sample = 1
+            while (origW / sample > maxDim * 2 || origH / sample > maxDim * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = ctx.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return null
 
-        val maxW = 720
-        val scaled = if (decoded.width > maxW) {
-            val targetH = (decoded.height.toFloat() * maxW / decoded.width).toInt().coerceAtLeast(1)
-            val b = Bitmap.createScaledBitmap(decoded, maxW, targetH, true)
-            if (b !== decoded) decoded.recycle()
-            b
-        } else {
-            decoded
+            val maxW = 720
+            val scaled = if (decoded.width > maxW) {
+                val targetH = (decoded.height.toFloat() * maxW / decoded.width).toInt().coerceAtLeast(1)
+                val b = Bitmap.createScaledBitmap(decoded, maxW, targetH, true)
+                if (b !== decoded) decoded.recycle()
+                b
+            } else {
+                decoded
+            }
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+            val fullBytes = baos.toByteArray()
+            val thumbW = 140
+            val thumbH = (scaled.height.toFloat() * thumbW / scaled.width).toInt().coerceAtLeast(1)
+            val thumbBmp = Bitmap.createScaledBitmap(scaled, thumbW, thumbH, true)
+            val thumbOut = ByteArrayOutputStream()
+            thumbBmp.compress(Bitmap.CompressFormat.JPEG, 65, thumbOut)
+            ScreenReplyBus.lastThumbBytes = thumbOut.toByteArray()
+            if (thumbBmp !== scaled) thumbBmp.recycle()
+            scaled.recycle()
+            Base64.encodeToString(fullBytes, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
         }
-        val baos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
-        val fullBytes = baos.toByteArray()
-        val thumbW = 140
-        val thumbH = (scaled.height.toFloat() * thumbW / scaled.width).toInt().coerceAtLeast(1)
-        val thumbBmp = Bitmap.createScaledBitmap(scaled, thumbW, thumbH, true)
-        val thumbOut = ByteArrayOutputStream()
-        thumbBmp.compress(Bitmap.CompressFormat.JPEG, 65, thumbOut)
-        ScreenReplyBus.lastThumbBytes = thumbOut.toByteArray()
-        if (thumbBmp !== scaled) thumbBmp.recycle()
-        scaled.recycle()
-        Base64.encodeToString(fullBytes, Base64.NO_WRAP)
-    } catch (_: Throwable) {
-        null
     }
 }
