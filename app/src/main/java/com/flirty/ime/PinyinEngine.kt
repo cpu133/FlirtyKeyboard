@@ -30,29 +30,13 @@ class PinyinEngine(
         }
 
     private val dict: Map<String, String> = run {
-        val json = appContext.assets.open("pinyin_dict.json").bufferedReader().readText()
-        val obj = JSONObject(json)
-        val m = HashMap<String, String>(obj.length())
-        for (key in obj.keys()) m[key] = obj.getString(key)
-        val poly = mapOf(
-            "hang" to "行", "xing" to "行", "hai" to "还", "huan" to "还",
-            "du" to "都", "dou" to "都", "zhang" to "长", "chang" to "长",
-            "zhao" to "着", "zhe" to "着", "yue" to "乐", "le" to "乐",
-            "gan" to "干", "shao" to "少", "pian" to "便", "bian" to "便",
-            "cha" to "差", "chai" to "差", "dan" to "弹", "tan" to "弹",
-            "fa" to "发", "kuai" to "会", "jiao" to "觉", "jia" to "假",
-            "ka" to "卡", "qia" to "卡", "kong" to "空", "la" to "落",
-            "luo" to "落", "mu" to "模", "mo" to "模", "ning" to "宁",
-            "pao" to "炮", "piao" to "漂", "qiang" to "强", "qing" to "亲",
-            "she" to "舍", "shi" to "什", "shu" to "数", "shui" to "说",
-            "xiu" to "宿", "di" to "提", "tie" to "帖", "wu" to "亡",
-            "yi" to "尾", "ji" to "系", "xue" to "削", "xiao" to "肖",
-            "ying" to "应", "yong" to "佣", "yu" to "与", "liao" to "撩"
-        )
-        for ((syl, extra) in poly) {
-            val cur = m[syl] ?: ""
-            for (c in extra) if (c !in cur) {
-                m[syl] = if (syl == "le") cur + c else c + cur
+        val m = HashMap<String, String>(512)
+        appContext.assets.open("pinyin_dict.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+            for (line in lines) {
+                val sep = line.indexOf(':')
+                if (sep > 0 && sep < line.length - 1) {
+                    m[line.substring(0, sep)] = line.substring(sep + 1)
+                }
             }
         }
         m
@@ -262,18 +246,17 @@ class PinyinEngine(
         Thread({
             loadUserDict()
             try {
-                val json = appContext.assets.open("words.json").bufferedReader().readText()
-                val obj = JSONObject(json)
-                val m = LinkedHashMap<String, List<String>>(obj.length())
+                val m = LinkedHashMap<String, List<String>>(48000)
                 val buckets = HashMap<Char, ArrayList<Pair<String, List<String>>>>(26)
-                val t9Map = HashMap<String, ArrayList<Pair<String, String>>>(obj.length())
+                val t9Map = HashMap<String, ArrayList<Pair<String, String>>>(48000)
                 val t9Buckets = HashMap<Char, ArrayList<Pair<String, Pair<String, String>>>>(9)
-                for (key in obj.keys()) {
-                    val arr = obj.getJSONArray(key)
-                    val list = ArrayList<String>(arr.length())
-                    for (i in 0 until arr.length()) list.add(arr.getString(i))
-                    m[key] = list
-                    if (key.isNotEmpty()) {
+                appContext.assets.open("words.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    for (line in lines) {
+                        val sep = line.indexOf(':')
+                        if (sep <= 0 || sep >= line.length - 1) continue
+                        val key = line.substring(0, sep)
+                        val list = line.substring(sep + 1).split(',')
+                        m[key] = list
                         buckets.getOrPut(key[0]) { ArrayList() }.add(key to list)
                         val t9 = pinyinToT9(key)
                         val t9List = t9Map.getOrPut(t9) { ArrayList() }

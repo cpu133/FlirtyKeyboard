@@ -32,16 +32,17 @@ jobs:
           VER=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
           cp app/build/outputs/apk/debug/app-debug.apk "FlirtyKeyboard-$VER.apk"
           echo "APK_NAME=FlirtyKeyboard-$VER.apk" >> "$GITHUB_ENV"
+          echo "APP_VER=$VER" >> "$GITHUB_ENV"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: FlirtyKeyboard-debug
+          name: FlirtyKeyboard-v${{ env.APP_VER }}
           path: ${{ env.APK_NAME }}
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: APK build ${{ github.run_number }}
+          tag_name: v${{ env.APP_VER }}
+          name: FlirtyKeyboard v${{ env.APP_VER }}
           files: ${{ env.APK_NAME }}
