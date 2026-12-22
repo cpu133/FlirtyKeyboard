@@ -3568,7 +3568,7 @@ class KeyboardService : InputMethodService() {
             }
         }
         val bPolish = writeBtn("✨润色", "润色…", palette.aiPolishBg, palette.aiPolishPressed, AiClient::polishDraft, true)
-        val bTrans = writeBtn("🌐互译", "翻译…", palette.aiTransBg, palette.aiTransPressed, AiClient::translateDraft, true)
+        val bTrans = writeBtn("🌐互译", "翻译…", palette.activeBg, palette.activePressed, AiClient::translateDraft, true)
         val bExpand = writeBtn("✍️扩写", "扩写…", palette.aiPolishBg, palette.aiPolishPressed, AiClient::expandDraft, true)
         val bShorten = writeBtn("✂️缩写", "缩写…", palette.aiReplyBg, palette.aiReplyPressed, AiClient::shortenDraft, true)
         allBtns.addAll(listOf(bPolish, bTrans, bExpand, bShorten))
