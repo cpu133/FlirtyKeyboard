@@ -101,6 +101,7 @@ class KeyboardService : InputMethodService() {
     private var splitMode: Boolean = false
     private var ctxAiEnabled: Boolean = false
     private var flirtTab: FlirtTab = FlirtTab.REPLY
+    private var flirtCollapsed = false
     private var selectedFlirtCat: String = "土味情话"
     private var lastReplyResults: List<Pair<String, String>> = emptyList()
     private var lastWriteResults: List<Pair<String, String>> = emptyList()
@@ -3132,7 +3133,7 @@ class KeyboardService : InputMethodService() {
             }
         })
         topRow.addView(Button(this).apply {
-            text = "✕"
+            text = if (flirtCollapsed) "▴" else "▾"
             isAllCaps = false
             textSize = 14f
             includeFontPadding = false
@@ -3144,10 +3145,40 @@ class KeyboardService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(32))
             setOnClickListener {
                 vibrate(this)
-                onKey("撩")
+                flirtCollapsed = !flirtCollapsed
+                switchPanel(PanelMode.FLIRT)
             }
         })
-        root.addView(topRow)
+        if (flirtCollapsed) {
+            // 收起态：只留一条展开按钮，把高度让给 AI 结果区
+            val thinBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(-1, dp(28)).apply {
+                    setMargins(0, 0, 0, dp(4))
+                }
+            }
+            thinBar.addView(Button(this).apply {
+                text = "▴ 展开"
+                isAllCaps = false
+                textSize = 12f
+                includeFontPadding = false
+                setTextColor(palette.textAccent)
+                background = makeKeyBg(palette.funcBg, palette.funcPressed)
+                setPadding(dp(8), 0, dp(8), 0)
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(-2, dp(26))
+                setOnClickListener {
+                    vibrate(this)
+                    flirtCollapsed = false
+                    switchPanel(PanelMode.FLIRT)
+                }
+            })
+            root.addView(thinBar)
+        } else {
+            root.addView(topRow)
+        }
 
         // 识图后台状态更新监听
         ScreenReplyBus.onUpdate = {
@@ -3156,6 +3187,7 @@ class KeyboardService : InputMethodService() {
                 if (panelMode == PanelMode.FLIRT && ::keysArea.isInitialized) {
                     if (ScreenReplyBus.latestReplies.isNotEmpty() || ScreenReplyBus.busy) {
                         flirtTab = FlirtTab.REPLY
+                        flirtCollapsed = false
                     }
                     switchPanel(PanelMode.FLIRT)
                 }
