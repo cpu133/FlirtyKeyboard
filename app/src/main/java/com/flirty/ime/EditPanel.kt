@@ -117,7 +117,7 @@ internal fun KeyboardService.buildEditPanel(panelHeight: Int): View {
     row2.addView(editBtn("复制") {
         val ic = currentInputConnection
         val selected = ic?.getSelectedText(0)
-        if (selected.isNullOrEmpty()) {
+        if (ic == null || selected.isNullOrEmpty()) {
             Toast.makeText(this, "请先选中文本再复制", Toast.LENGTH_SHORT).show()
         } else {
             ic.performContextMenuAction(android.R.id.copy)

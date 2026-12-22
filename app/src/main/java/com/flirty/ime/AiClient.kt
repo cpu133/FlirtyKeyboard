@@ -569,7 +569,7 @@ object AiClient {
                     )
                 )
             }
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            val c = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15000
                 readTimeout = 60000
@@ -579,18 +579,19 @@ object AiClient {
                     setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
                 }
             }
+            conn = c
             if (cancelTag != null) {
-                activeConns[cancelTag] = conn
+                activeConns[cancelTag] = c
                 // 注册连接后二次检查取消标记，消除「检查」与「注册」之间的并发窗口竞态
                 if (cancelTag in cancelledTags) {
                     detachAndCloseConn()
                     return null to "已取消请求"
                 }
             }
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            c.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
             val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
                 // HTTP 5xx 服务端瞬断自动退避重试 1 次（先从 activeConns 摘除旧连接再重试）
