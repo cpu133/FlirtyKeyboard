@@ -38,6 +38,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.util.Locale
+import org.json.JSONArray
 import kotlin.math.abs
 
 /** 撩撩输入法：拼音键盘 + 聊骚模式。 */
@@ -128,6 +129,9 @@ class KeyboardService : InputMethodService() {
     private var multiTapRunnable: Runnable? = null
 
     private val clipboardHistory = ArrayDeque<String>()
+    private val pinnedClipboard = LinkedHashSet<String>()
+    private var pendingOtpCode: String = ""
+    private var pendingOtpTime: Long = 0L
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
     private var backspaceRunnable: Runnable? = null
@@ -169,6 +173,8 @@ class KeyboardService : InputMethodService() {
         ctxAiEnabled = prefs.getBoolean("ctx_ai", false)
         lastBackupRestoredAt = prefs.getLong("backup_restored_at", 0L)
         loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
+        loadPinnedClipboard()
+        EnglishDict.loadUserWords(this)
         inputLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
             prefs.getBoolean("layout_t9", false)
@@ -247,6 +253,47 @@ class KeyboardService : InputMethodService() {
             .apply()
     }
 
+    private fun loadPinnedClipboard() {
+        pinnedClipboard.clear()
+        val raw = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .getString("clipboard_pinned_json", null) ?: return
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) pinnedClipboard.add(s)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun savePinnedClipboard() {
+        val arr = JSONArray()
+        for (s in pinnedClipboard.take(20)) arr.put(s)
+        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString("clipboard_pinned_json", arr.toString())
+            .apply()
+    }
+
+    /** 从刚复制的短信/文本中识别 4~8 位数字验证码，供候选栏首位一键填入。 */
+    private fun extractOtpCode(text: String): String? {
+        val s = text.trim()
+        if (s.isEmpty() || s.length > 140) return null
+        if (Regex("^\\d{4,8}$").matches(s)) return s
+        val hasOtpKeyword = Regex("验证码|校验码|动态码|确认码|安全码|短信码|口令|code|otp|verify|pin", RegexOption.IGNORE_CASE)
+            .containsMatchIn(s)
+        if (!hasOtpKeyword) return null
+        val m = Regex("(?<!\\d)(\\d{4,8})(?!\\d)").find(s) ?: return null
+        val code = m.groupValues[1]
+        // 排除常见年份误判（如 2025/2026）
+        if (code.length == 4 && (code.startsWith("19") || code.startsWith("20"))) {
+            val next = Regex("(?<!\\d)(\\d{4,8})(?!\\d)").find(s, m.range.last + 1)
+            return next?.groupValues?.get(1)
+        }
+        return code
+    }
+
     private fun recordClipboardText(text: String) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
@@ -254,6 +301,16 @@ class KeyboardService : InputMethodService() {
         clipboardHistory.addFirst(cleaned)
         while (clipboardHistory.size > 20) {
             clipboardHistory.removeLast()
+        }
+        val otp = extractOtpCode(cleaned)
+        if (otp != null) {
+            pendingOtpCode = otp
+            pendingOtpTime = System.currentTimeMillis()
+            mainHandler.post {
+                if (!hasComposing() && panelMode == PanelMode.KEYBOARD && ::candidateBar.isInitialized) {
+                    updateCandidates()
+                }
+            }
         }
     }
 
@@ -972,6 +1029,8 @@ class KeyboardService : InputMethodService() {
         previewLabel: String,
         optionsProvider: () -> List<String>,
         defaultIndex: Int = 0,
+        swipeUpLabel: String? = null,
+        onSwipeUp: (() -> Unit)? = null,
         onTap: () -> Unit,
         onLongPressChosen: (String) -> Unit
     ) {
@@ -981,6 +1040,7 @@ class KeyboardService : InputMethodService() {
         var popupOpenRawX = 0f
         var popupShown = false
         var popupDragged = false
+        var swipedUp = false
         var cancelled = false
 
         view.setOnTouchListener { v, event ->
@@ -993,11 +1053,12 @@ class KeyboardService : InputMethodService() {
                     lastRawX = event.rawX
                     popupShown = false
                     popupDragged = false
+                    swipedUp = false
                     cancelled = false
                     cancelLongPress()
                     showPreviewBubble(v, previewLabel)
                     val r = Runnable {
-                        if (cancelled) return@Runnable
+                        if (cancelled || swipedUp) return@Runnable
                         popupShown = true
                         popupDragged = false
                         popupOpenRawX = lastRawX
@@ -1017,7 +1078,17 @@ class KeyboardService : InputMethodService() {
                         if (popupDragged) {
                             updatePopupSelection(event.rawX)
                         }
-                    } else if (!cancelled && (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28))) {
+                    } else if (!cancelled && !swipedUp && onSwipeUp != null &&
+                        (downRawY - event.rawY) > dp(22) && abs(event.rawX - downRawX) < dp(28)
+                    ) {
+                        // 向上轻滑：直接切换预览为角标符号/数字，松手即上屏
+                        swipedUp = true
+                        cancelLongPress()
+                        vibrate(v)
+                        if (!swipeUpLabel.isNullOrEmpty()) {
+                            showPreviewBubble(v, swipeUpLabel)
+                        }
+                    } else if (!cancelled && !swipedUp && (abs(event.rawX - downRawX) > dp(28) || abs(event.rawY - downRawY) > dp(28))) {
                         cancelled = true
                         v.isPressed = false
                         cancelLongPress()
@@ -1032,6 +1103,9 @@ class KeyboardService : InputMethodService() {
                         val chosen = popupOptions.getOrNull(popupSelectedIndex)
                         dismissKeyPopup()
                         if (chosen != null) onLongPressChosen(chosen)
+                    } else if (swipedUp && onSwipeUp != null) {
+                        dismissKeyPopup()
+                        onSwipeUp()
                     } else {
                         dismissKeyPopup()
                         if (!cancelled) onTap()
@@ -1041,6 +1115,7 @@ class KeyboardService : InputMethodService() {
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
                     cancelled = true
+                    swipedUp = false
                     cancelLongPress()
                     dismissKeyPopup()
                     true
@@ -1099,6 +1174,21 @@ class KeyboardService : InputMethodService() {
                 }
             },
             defaultIndex = if (hint.isNotEmpty()) 1 else 0,
+            swipeUpLabel = hint.ifEmpty { null },
+            onSwipeUp = if (hint.isNotEmpty()) {
+                {
+                    try {
+                        if (composing.isNotEmpty()) commitPinyin()
+                        commitSmartPunctOrText(hint)
+                        if (shiftState == ShiftState.ONCE) {
+                            shiftState = ShiftState.OFF
+                            buildKeyboard()
+                        }
+                    } catch (e: Throwable) {
+                        logError("swipeup:$hint", e)
+                    }
+                }
+            } else null,
             onTap = {
                 try {
                     onKey(displayLetter)
@@ -1894,7 +1984,9 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(34))
             setOnClickListener {
+                // 清空普通历史，保留已置顶的常用条目
                 clipboardHistory.clear()
+                Toast.makeText(this@KeyboardService, "已清空未置顶剪贴板记录", Toast.LENGTH_SHORT).show()
                 switchPanel(PanelMode.CLIPBOARD)
             }
         }
@@ -1905,7 +1997,11 @@ class KeyboardService : InputMethodService() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), 0, dp(4), dp(6))
         }
-        if (clipboardHistory.isEmpty()) {
+        val orderedItems = buildList {
+            for (p in pinnedClipboard) add(p to true)
+            for (h in clipboardHistory) if (h !in pinnedClipboard) add(h to false)
+        }
+        if (orderedItems.isEmpty()) {
             col.addView(TextView(this).apply {
                 text = "暂无剪贴板记录，复制文本后会自动出现在这里"
                 textSize = 14f
@@ -1914,7 +2010,7 @@ class KeyboardService : InputMethodService() {
                 setPadding(dp(12), dp(36), dp(12), dp(12))
             })
         } else {
-            for (item in clipboardHistory) {
+            for ((item, isPinned) in orderedItems) {
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -1923,15 +2019,18 @@ class KeyboardService : InputMethodService() {
                     }
                 }
                 val textBtn = TextView(this).apply {
-                    text = item
-                    textSize = 14f
-                    setTextColor(palette.textPrimary)
+                    text = if (isPinned) "📌 $item" else item
+                    textSize = 13.5f
+                    setTextColor(if (isPinned) palette.textGold else palette.textPrimary)
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
-                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
-                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = makeKeyBg(
+                        if (isPinned) palette.aiCardBg else palette.funcBg,
+                        if (isPinned) palette.aiCardPressed else palette.funcPressed
+                    )
+                    setPadding(dp(8), dp(7), dp(8), dp(7))
                     layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
-                        setMargins(0, 0, dp(4), 0)
+                        setMargins(0, 0, dp(3), 0)
                     }
                     setOnClickListener {
                         vibrate(this)
@@ -1940,26 +2039,78 @@ class KeyboardService : InputMethodService() {
                 }
                 row.addView(textBtn)
 
+                val pinBtn = Button(this).apply {
+                    text = if (isPinned) "📌" else "📍"
+                    isAllCaps = false
+                    textSize = 12.5f
+                    includeFontPadding = false
+                    setTextColor(if (isPinned) palette.textGold else palette.textHint)
+                    background = makeKeyBg(
+                        if (isPinned) palette.activeBg else palette.funcBg,
+                        if (isPinned) palette.activePressed else palette.funcPressed
+                    )
+                    setPadding(0, 0, 0, 0)
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(34)).apply {
+                        setMargins(0, 0, dp(3), 0)
+                    }
+                    setOnClickListener {
+                        vibrate(this)
+                        if (isPinned) {
+                            pinnedClipboard.remove(item)
+                            Toast.makeText(this@KeyboardService, "已取消置顶", Toast.LENGTH_SHORT).show()
+                        } else {
+                            pinnedClipboard.add(item)
+                            Toast.makeText(this@KeyboardService, "已置顶（清空时保留）", Toast.LENGTH_SHORT).show()
+                        }
+                        savePinnedClipboard()
+                        switchPanel(PanelMode.CLIPBOARD)
+                    }
+                }
+                row.addView(pinBtn)
+
                 val askBtn = Button(this).apply {
                     text = "撩"
                     isAllCaps = false
-                    textSize = 13f
+                    textSize = 12.5f
+                    includeFontPadding = false
                     setTextColor(palette.textPink)
                     background = makeKeyBg(palette.aiReplyBg, palette.aiReplyPressed)
                     setPadding(0, 0, 0, 0)
-                    minWidth = 0
-                    minimumWidth = 0
-                    minHeight = 0
-                    minimumHeight = 0
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
                     gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(36))
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                        setMargins(0, 0, dp(3), 0)
+                    }
                     setOnClickListener {
+                        vibrate(this)
                         lastContext = item
                         flirtTab = FlirtTab.REPLY
                         switchPanel(PanelMode.FLIRT)
                     }
                 }
                 row.addView(askBtn)
+
+                val delBtn = Button(this).apply {
+                    text = "✕"
+                    isAllCaps = false
+                    textSize = 12.5f
+                    includeFontPadding = false
+                    setTextColor(palette.textHint)
+                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
+                    setPadding(0, 0, 0, 0)
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(34))
+                    setOnClickListener {
+                        vibrate(this)
+                        clipboardHistory.remove(item)
+                        if (pinnedClipboard.remove(item)) savePinnedClipboard()
+                        switchPanel(PanelMode.CLIPBOARD)
+                    }
+                }
+                row.addView(delBtn)
                 col.addView(row)
             }
         }
@@ -1991,7 +2142,8 @@ class KeyboardService : InputMethodService() {
             optionsProvider = { listOf(alt, primary) },
             onTap = {
                 if (composing.isNotEmpty()) commitPinyin()
-                currentInputConnection?.commitText(primary, 1)
+                val out = if (primary == "。" && isAfterDigit()) "." else primary
+                currentInputConnection?.commitText(out, 1)
             },
             onLongPressChosen = { chosen ->
                 if (composing.isNotEmpty()) commitPinyin()
@@ -4100,13 +4252,27 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    private fun isAfterDigit(): Boolean {
+        val before = currentInputConnection?.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        return before.isNotEmpty() && before[0] in '0'..'9'
+    }
+
     private fun commitSmartPunctOrText(text: String) {
-        val pair = if (!isPasswordField) pairedPunct[text] else null
+        val normalized = if (isAfterDigit()) {
+            when (text) {
+                "。" -> "."
+                "：" -> ":"
+                else -> text
+            }
+        } else {
+            text
+        }
+        val pair = if (!isPasswordField) pairedPunct[normalized] else null
         if (pair != null) {
             commitTextAndClear(pair, trackPrediction = false)
             sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
         } else {
-            commitTextAndClear(text, trackPrediction = false)
+            commitTextAndClear(normalized, trackPrediction = false)
         }
     }
 
@@ -4122,6 +4288,7 @@ class KeyboardService : InputMethodService() {
                 if (hasComposing()) {
                     if (isEnglishComposingMode()) {
                         val raw = composing.toString()
+                        if (!isPasswordField) EnglishDict.recordWord(this, raw)
                         commitTextAndClear("$raw ", trackPrediction = false)
                         lastSpaceTapTime = System.currentTimeMillis()
                     } else {
@@ -4224,12 +4391,25 @@ class KeyboardService : InputMethodService() {
         val consumed = cand.consumed.coerceIn(1, curPy.length.coerceAtLeast(1))
         if (consumed >= curPy.length) {
             val finalText = selectedPrefix.toString() + cand.text
-            val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString().ifEmpty { curPy }
-            if (!isPasswordField) engine.recordSelection(fullPy, finalText, lastCommitted)
+            if (!isPasswordField) {
+                if (t9Mode && !englishMode) {
+                    val fullDigits = sessionPinyin.toString().ifEmpty { curPy }
+                    engine.recordT9Selection(fullDigits, finalText, lastCommitted)
+                } else {
+                    val fullPy = sessionPinyin.toString().ifEmpty { curPy }
+                    engine.recordSelection(fullPy, finalText, lastCommitted)
+                }
+            }
             commitTextAndClear(finalText, trackPrediction = true)
         } else {
             val consumedPy = curPy.substring(0, consumed)
-            if (!t9Mode && !isPasswordField) engine.recordSelection(consumedPy, cand.text)
+            if (!isPasswordField) {
+                if (t9Mode && !englishMode) {
+                    engine.recordT9Selection(consumedPy, cand.text)
+                } else {
+                    engine.recordSelection(consumedPy, cand.text)
+                }
+            }
             selectedPrefix.append(cand.text)
             composing.delete(0, consumed)
             t9LockedSyl = ""
@@ -4242,7 +4422,9 @@ class KeyboardService : InputMethodService() {
     private fun commitPinyin() {
         if (!hasComposing()) return
         if (isEnglishComposingMode()) {
-            commitTextAndClear(composing.toString(), trackPrediction = false)
+            val raw = composing.toString()
+            if (!isPasswordField) EnglishDict.recordWord(this, raw)
+            commitTextAndClear(raw, trackPrediction = false)
             return
         }
         if (strokeMode) {
@@ -4253,8 +4435,14 @@ class KeyboardService : InputMethodService() {
         }
         if (composing.isEmpty()) {
             val finalText = selectedPrefix.toString()
-            val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString()
-            if (fullPy.isNotEmpty() && !isPasswordField) engine.recordSelection(fullPy, finalText, lastCommitted)
+            if (!isPasswordField) {
+                val full = sessionPinyin.toString()
+                if (t9Mode && !englishMode) {
+                    engine.recordT9Selection(full, finalText, lastCommitted)
+                } else if (full.isNotEmpty()) {
+                    engine.recordSelection(full, finalText, lastCommitted)
+                }
+            }
             commitTextAndClear(finalText, trackPrediction = true)
             return
         }
@@ -4358,6 +4546,21 @@ class KeyboardService : InputMethodService() {
                 }
                 candidateBar.addView(hint, LinearLayout.LayoutParams(-2, -1))
                 return
+            }
+
+            // 刚复制的验证码浮现首位一键填入（3 分钟内有效，用后自动消失）
+            if (!isPasswordField && pendingOtpCode.isNotEmpty()) {
+                if (System.currentTimeMillis() - pendingOtpTime <= 180_000L) {
+                    val code = pendingOtpCode
+                    candidateBar.addView(
+                        candButton("🔑 $code", textColor = palette.textGold) {
+                            pendingOtpCode = ""
+                            commitTextAndClear(code, trackPrediction = false)
+                        }
+                    )
+                } else {
+                    pendingOtpCode = ""
+                }
             }
 
             // 误删撤销按钮（最优先展示）
@@ -4504,6 +4707,7 @@ class KeyboardService : InputMethodService() {
                 for (eng in EnglishDict.candidates(composing.toString())) {
                     candidateBar.addView(
                         candButton(eng) {
+                            if (!isPasswordField) EnglishDict.recordWord(this, eng)
                             commitTextAndClear("$eng ", trackPrediction = false)
                             maybeAutoCapEnglish()
                         }
@@ -4541,6 +4745,7 @@ class KeyboardService : InputMethodService() {
                     if (shownLower.add(eng.lowercase())) {
                         candidateBar.addView(
                             candButton("EN:$eng", textColor = palette.textAccent) {
+                                if (!isPasswordField) EnglishDict.recordWord(this, eng)
                                 commitTextAndClear(selectedPrefix.toString() + "$eng ", trackPrediction = false)
                             }
                         )
@@ -4619,6 +4824,8 @@ class KeyboardService : InputMethodService() {
         if (restoredAt != lastBackupRestoredAt) {
             lastBackupRestoredAt = restoredAt
             engine.reloadUserDict()
+            EnglishDict.loadUserWords(this)
+            loadPinnedClipboard()
             loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
         }
         lastDeletedText = ""

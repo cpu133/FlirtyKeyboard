@@ -310,15 +310,34 @@ class PinyinEngine(
             val raw = prefs.getString("user_freq_json", null)
             synchronized(userFreq) {
                 userFreq.clear()
-                if (raw.isNullOrBlank()) return
-                val root = JSONObject(raw)
-                for (py in root.keys()) {
-                    val inner = root.getJSONObject(py)
-                    val map = HashMap<String, Int>()
-                    for (w in inner.keys()) {
-                        map[w] = inner.getInt(w)
+                if (!raw.isNullOrBlank()) {
+                    val root = JSONObject(raw)
+                    for (py in root.keys()) {
+                        val inner = root.getJSONObject(py)
+                        val map = HashMap<String, Int>()
+                        for (w in inner.keys()) {
+                            map[w] = inner.getInt(w)
+                        }
+                        userFreq[py] = map
                     }
-                    userFreq[py] = map
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            val rawBg = prefs.getString("user_bigrams_json", null)
+            synchronized(userBigrams) {
+                userBigrams.clear()
+                if (!rawBg.isNullOrBlank()) {
+                    val root = JSONObject(rawBg)
+                    for (prev in root.keys()) {
+                        val inner = root.getJSONObject(prev)
+                        val map = HashMap<String, Int>()
+                        for (w in inner.keys()) {
+                            map[w] = inner.getInt(w)
+                        }
+                        userBigrams[prev] = map
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -374,18 +393,41 @@ class PinyinEngine(
                 }
             }.toString()
         }
-        prefs.edit().putString("user_freq_json", snapshot).apply()
+        val bgSnapshot = synchronized(userBigrams) {
+            val entries = if (userBigrams.size > 300) {
+                userBigrams.entries.sortedByDescending { e -> e.value.values.sum() }.take(300)
+            } else {
+                userBigrams.entries.toList()
+            }
+            JSONObject().apply {
+                for ((prev, map) in entries) {
+                    val inner = JSONObject()
+                    val topNext = if (map.size > 6) {
+                        map.entries.sortedByDescending { it.value }.take(6)
+                    } else {
+                        map.entries.toList()
+                    }
+                    for ((w, cnt) in topNext) inner.put(w, cnt)
+                    put(prev, inner)
+                }
+            }.toString()
+        }
+        prefs.edit()
+            .putString("user_freq_json", snapshot)
+            .putString("user_bigrams_json", bgSnapshot)
+            .apply()
     }
 
-    /** 记录用户选词，用于个人词频自学习与动态联想。 */
+    /** 记录用户选词，用于个人词频自学习与动态联想（均持久化）。 */
     fun recordSelection(pinyin: String, word: String, prevWord: String = "") {
+        var dirty = false
         val key = pinyin.lowercase().trim()
         if (key.isNotEmpty() && word.isNotEmpty() && word.length <= 16) {
             synchronized(userFreq) {
                 val map = userFreq.getOrPut(key) { HashMap() }
                 map[word] = (map[word] ?: 0) + 1
             }
-            saveUserDictAsync()
+            dirty = true
         }
         val prev = prevWord.trim()
         if (prev.isNotEmpty() && word.isNotEmpty() && prev.length <= 8 && word.length <= 8) {
@@ -393,7 +435,16 @@ class PinyinEngine(
                 val map = userBigrams.getOrPut(prev) { HashMap() }
                 map[word] = (map[word] ?: 0) + 1
             }
+            dirty = true
         }
+        if (dirty) saveUserDictAsync()
+    }
+
+    /** 记录 9 键 T9 选词，复用持久化个人词频表（键名 t9:<digits>）与上下文联想。 */
+    fun recordT9Selection(digits: String, word: String, prevWord: String = "") {
+        val clean = digits.filter { it in '2'..'9' }
+        val key = if (clean.isNotEmpty()) "t9:$clean" else ""
+        recordSelection(key, word, prevWord)
     }
 
     private fun userCandidatesFor(pinyin: String): List<String> = synchronized(userFreq) {
@@ -763,15 +814,20 @@ class PinyinEngine(
             }
         }
 
-        // 1. 个人自学习高频词（按 T9 数字串匹配）
+        // 1. 个人自学习高频词（优先匹配 T9 直接学到的词，再按全拼映射匹配）
         synchronized(userFreq) {
-            val matched = ArrayList<Pair<String, Int>>()
-            for ((py, map) in userFreq) {
-                if (py.length == n && pinyinToT9(py) == digits && (lock.isEmpty() || py.startsWith(lock))) {
-                    for ((w, cnt) in map) matched.add(w to cnt)
+            val matched = HashMap<String, Int>()
+            if (lock.isEmpty()) {
+                userFreq["t9:$digits"]?.forEach { (w, cnt) ->
+                    matched[w] = (matched[w] ?: 0) + cnt
                 }
             }
-            matched.sortedByDescending { it.second }.forEach { addCand(it.first, n) }
+            for ((py, map) in userFreq) {
+                if (!py.startsWith("t9:") && py.length == n && pinyinToT9(py) == digits && (lock.isEmpty() || py.startsWith(lock))) {
+                    for ((w, cnt) in map) matched[w] = (matched[w] ?: 0) + cnt
+                }
+            }
+            matched.entries.sortedByDescending { it.value }.forEach { addCand(it.key, n) }
         }
 
         // 2. 精确 T9 词库命中

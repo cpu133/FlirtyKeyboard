@@ -1,9 +1,16 @@
 package com.flirty.ime
 
+import android.content.Context
+import org.json.JSONObject
+
 /**
- * 轻量高频英文词库（用于 EN 模式前缀自动补全，无需外部资产，零冷启动开销）。
+ * 轻量高频英文词库 + 个人英文词频自学习（持久化，自动跟随备份导出/恢复）。
  */
 object EnglishDict {
+
+    private const val PREF_USER_EN = "user_en_words_json"
+    private const val MAX_USER_WORDS = 300
+    private val userWords = HashMap<String, Pair<String, Int>>() // lower -> (displayForm, freq)
 
     private val words: List<String> = listOf(
         // 超高频基础词 & 代词/连词/介词
@@ -51,14 +58,82 @@ object EnglishDict {
 
     private val byFirstChar: Map<Char, List<String>> = words.groupBy { it[0].lowercaseChar() }
 
-    /** 返回与当前英文输入前缀匹配的候选词（保留用户输入的首字母大写或全大写格式）。 */
+    /** 从 SharedPreferences 加载个人自学习英文词频。 */
+    fun loadUserWords(ctx: Context) {
+        try {
+            val raw = ctx.applicationContext
+                .getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(PREF_USER_EN, null)
+            synchronized(userWords) {
+                userWords.clear()
+                if (raw.isNullOrBlank()) return
+                val obj = JSONObject(raw)
+                for (k in obj.keys()) {
+                    val v = obj.optJSONObject(k)
+                    if (v != null) {
+                        val form = v.optString("w", k)
+                        val cnt = v.optInt("c", 1)
+                        if (form.length in 2..32) userWords[k.lowercase()] = form to cnt
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 记录用户输入过的英文词（长度 2~32，纯字母或含撇号/连字符），越打越靠前。 */
+    fun recordWord(ctx: Context, rawWord: String) {
+        val clean = rawWord.trim()
+        if (clean.length !in 2..32) return
+        if (!clean.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' || it == '-' }) return
+        if (!clean.any { it in 'a'..'z' || it in 'A'..'Z' }) return
+        val lower = clean.lowercase()
+        val snapshot = synchronized(userWords) {
+            val prev = userWords[lower]
+            val form = if (clean.any { it in 'A'..'Z' } && clean != clean.uppercase()) clean
+            else prev?.first ?: clean
+            userWords[lower] = form to ((prev?.second ?: 0) + 1)
+            val entries = if (userWords.size > MAX_USER_WORDS) {
+                userWords.entries.sortedByDescending { it.value.second }.take(MAX_USER_WORDS)
+            } else {
+                userWords.entries.toList()
+            }
+            JSONObject().apply {
+                for ((k, pair) in entries) {
+                    put(k, JSONObject().put("w", pair.first).put("c", pair.second))
+                }
+            }.toString()
+        }
+        ctx.applicationContext
+            .getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_USER_EN, snapshot)
+            .apply()
+    }
+
+    /** 返回与当前英文输入前缀匹配的候选词（个人自学习词优先，保留用户输入的大小写格式）。 */
     fun candidates(prefix: String, limit: Int = 12): List<String> {
         if (prefix.length < 2) return emptyList()
         val lower = prefix.lowercase()
-        val bucket = byFirstChar[lower[0]] ?: return emptyList()
         val allUpper = prefix.length >= 2 && prefix.all { it in 'A'..'Z' }
         val firstUpper = prefix[0] in 'A'..'Z'
 
+        val userExact = ArrayList<Pair<String, Int>>(2)
+        val userMatched = ArrayList<Pair<String, Int>>(limit)
+        synchronized(userWords) {
+            for ((wl, pair) in userWords) {
+                if (wl == lower) {
+                    userExact.add(applyCase(pair.first, firstUpper, allUpper) to pair.second)
+                } else if (wl.startsWith(lower)) {
+                    userMatched.add(applyCase(pair.first, firstUpper, allUpper) to pair.second)
+                }
+            }
+        }
+        val out = LinkedHashSet<String>(limit * 2)
+        userExact.sortedByDescending { it.second }.forEach { out.add(it.first) }
+        userMatched.sortedByDescending { it.second }.forEach { out.add(it.first) }
+
+        val bucket = byFirstChar[lower[0]].orEmpty()
         val exact = ArrayList<String>(2)
         val matched = ArrayList<String>(limit)
         for (w in bucket) {
@@ -70,7 +145,9 @@ object EnglishDict {
             }
             if (exact.size + matched.size >= limit * 2) break
         }
-        return (exact + matched).distinct().take(limit)
+        exact.forEach { out.add(it) }
+        matched.forEach { out.add(it) }
+        return out.take(limit)
     }
 
     private fun applyCase(word: String, firstUpper: Boolean, allUpper: Boolean): String {
