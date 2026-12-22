@@ -16,7 +16,7 @@ class VoicePermissionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            finish()
+            finishAndRemoveTask()
             return
         }
         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO)
@@ -36,7 +36,7 @@ class VoicePermissionActivity : Activity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
-        finish()
+        finishAndRemoveTask()
         overridePendingTransition(0, 0)
     }
 }

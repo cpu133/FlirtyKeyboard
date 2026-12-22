@@ -25,7 +25,7 @@ class ScreenCaptureActivity : Activity() {
             startActivityForResult(mgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
         } catch (e: Throwable) {
             Toast.makeText(this, "无法请求截屏权限: ${e.message}", Toast.LENGTH_SHORT).show()
-            finish()
+            finishAndRemoveTask()
         }
     }
 
@@ -49,7 +49,7 @@ class ScreenCaptureActivity : Activity() {
                 Toast.makeText(this, "已取消截屏", Toast.LENGTH_SHORT).show()
             }
         }
-        finish()
+        finishAndRemoveTask()
         overridePendingTransition(0, 0)
     }
 }

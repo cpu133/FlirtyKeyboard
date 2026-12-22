@@ -34,7 +34,7 @@ class ImagePickActivity : Activity() {
             startActivityForResult(intent, REQ_PICK_IMAGE)
         } catch (e: Throwable) {
             Toast.makeText(this, "无法打开图片选择器: ${e.message}", Toast.LENGTH_SHORT).show()
-            finish()
+            finishAndRemoveTask()
         }
     }
 
@@ -50,7 +50,7 @@ class ImagePickActivity : Activity() {
                 ScreenReplyBus.notifyUpdated()
             }
         }
-        finish()
+        finishAndRemoveTask()
         overridePendingTransition(0, 0)
     }
 

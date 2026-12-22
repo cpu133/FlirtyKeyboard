@@ -389,7 +389,11 @@ class KeyboardService : InputMethodService() {
         }
         try {
             val intent = Intent(this, ImagePickActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
             }
             startActivity(intent)
             requestHideSelf(0)
@@ -411,7 +415,11 @@ class KeyboardService : InputMethodService() {
         }
         try {
             val intent = Intent(this, ScreenCaptureActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
             }
             startActivity(intent)
             requestHideSelf(0)
@@ -1148,7 +1156,11 @@ class KeyboardService : InputMethodService() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             try {
                 val intent = Intent(this, VoicePermissionActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    )
                 }
                 startActivity(intent)
             } catch (e: Throwable) {
