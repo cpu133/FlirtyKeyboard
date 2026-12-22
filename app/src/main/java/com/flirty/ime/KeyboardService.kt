@@ -3697,8 +3697,7 @@ class KeyboardService : InputMethodService() {
                     infoLabel.text = "⭐ 已收藏 ${favs.size} 条（长按可删除）"
                     if (favs.isEmpty()) {
                         listBox.addView(TextView(this).apply {
-                            text = "还没有收藏情话
-在其他分类点右侧 ☆ 收藏，或点上方「＋ 收录输入框」自建"
+                            text = "还没有收藏情话\n在其他分类点右侧 ☆ 收藏，或点上方「＋ 收录输入框」自建"
                             textSize = 12.5f
                             setTextColor(palette.textHint)
                             gravity = Gravity.CENTER
