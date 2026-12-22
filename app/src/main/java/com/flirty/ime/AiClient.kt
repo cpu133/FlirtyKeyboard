@@ -5,8 +5,11 @@ import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 data class AiConfig(
     val server: String,
@@ -17,7 +20,7 @@ data class AiConfig(
     val flirtLevel: Int,
     val persona: String = "default"
 ) {
-    fun isConfigured(): Boolean = server.isNotBlank() && apiKey.isNotBlank()
+    fun isConfigured(): Boolean = server.isNotBlank()
 
     /** 根据服务器地址与可选端口拼出完整的 OpenAI 兼容 /v1/chat/completions 地址。 */
     fun resolvedUrl(): String {
@@ -40,10 +43,11 @@ data class AiConfig(
         } else {
             hostPart
         }
+        val versionedPathRegex = Regex(".*/(v\\d+(?:beta|alpha)?|openai)$", RegexOption.IGNORE_CASE)
         val finalPath = when {
             pathPart.contains("/chat/completions") -> pathPart
-            pathPart.endsWith("/v1") -> "$pathPart/chat/completions"
             pathPart.isEmpty() -> "/v1/chat/completions"
+            versionedPathRegex.matches(pathPart) -> "$pathPart/chat/completions"
             else -> "$pathPart/v1/chat/completions"
         }
         return "${withScheme.substring(0, schemeIdx + 3)}$finalHost$finalPath"
@@ -68,6 +72,23 @@ object AiClient {
 
     const val PREFS_NAME = "flirty_ime_prefs"
     const val DEFAULT_MODEL = "qwen4-35b-a3b-unbound-balanced"
+
+    private val activeConns = ConcurrentHashMap<String, HttpURLConnection>()
+    private val cancelledTags = ConcurrentHashMap.newKeySet<String>()
+
+    /** 主动取消指定 tag 的在途 AI 请求，立刻断开底层网络连接。 */
+    fun cancelRequest(tag: String) {
+        cancelledTags.add(tag)
+        val conn = activeConns.remove(tag)
+        if (conn != null) {
+            Thread {
+                try {
+                    conn.disconnect()
+                } catch (_: Throwable) {
+                }
+            }.start()
+        }
+    }
 
     val PERSONAS: List<Pair<String, String>> = listOf(
         "default" to "默认自然",
@@ -117,7 +138,11 @@ object AiClient {
         var port = prefs.getString("ai_port", "").orEmpty().trim()
         var key = prefs.getString("ai_key", "").orEmpty().trim()
         var model = prefs.getString("ai_model", DEFAULT_MODEL).orEmpty().trim().ifEmpty { DEFAULT_MODEL }
-        val temp = prefs.getFloat("ai_temp", 0.85f).coerceIn(0f, 1.5f)
+        val temp = try {
+            prefs.getFloat("ai_temp", 0.85f)
+        } catch (_: ClassCastException) {
+            (prefs.all["ai_temp"] as? Number)?.toFloat() ?: 0.85f
+        }.coerceIn(0f, 1.5f)
         val flirtLevel = prefs.getInt("ai_flirt_level", 3).coerceIn(1, 5)
         val persona = prefs.getString("ai_persona", "default").orEmpty().ifEmpty { "default" }
 
@@ -184,7 +209,11 @@ object AiClient {
     }
 
     /** 一次生成 3 条不同风格的回复候选（温柔 / 幽默 / 直球）。 */
-    fun generateReplies(cfg: AiConfig, otherText: String): Pair<List<Pair<String, String>>, String?> {
+    fun generateReplies(
+        cfg: AiConfig,
+        otherText: String,
+        cancelTag: String? = null
+    ): Pair<List<Pair<String, String>>, String?> {
         val tone = flirtLevelPrompt(cfg.flirtLevel)
         val role = personaPrompt(cfg.persona)
         val prompt = """
@@ -196,14 +225,18 @@ object AiClient {
             幽默|回复内容
             直球|回复内容
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800, cancelTag = cancelTag)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("温柔", "幽默", "直球"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
     }
 
     /** 一键润色用户当前输入框里的话，返回 3 条升级版候选。 */
-    fun polishDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+    fun polishDraft(
+        cfg: AiConfig,
+        draft: String,
+        cancelTag: String? = null
+    ): Pair<List<Pair<String, String>>, String?> {
         val tone = flirtLevelPrompt(cfg.flirtLevel)
         val role = personaPrompt(cfg.persona)
         val prompt = """
@@ -215,14 +248,18 @@ object AiClient {
             幽默|改写内容
             暧昧|改写内容
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800, cancelTag = cancelTag)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("高情商", "幽默", "暧昧"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
     }
 
     /** 扩写：把草稿扩展成 3 个更丰满的版本。 */
-    fun expandDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+    fun expandDraft(
+        cfg: AiConfig,
+        draft: String,
+        cancelTag: String? = null
+    ): Pair<List<Pair<String, String>>, String?> {
         val tone = flirtLevelPrompt(cfg.flirtLevel)
         val role = personaPrompt(cfg.persona)
         val prompt = """
@@ -234,14 +271,18 @@ object AiClient {
             深情|扩写内容
             暧昧|扩写内容
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800, cancelTag = cancelTag)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("俏皮", "深情", "暧昧"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "扩写结果解析为空"
     }
 
     /** 缩写：把草稿压缩成 3 个更短更有力的版本。 */
-    fun shortenDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+    fun shortenDraft(
+        cfg: AiConfig,
+        draft: String,
+        cancelTag: String? = null
+    ): Pair<List<Pair<String, String>>, String?> {
         val tone = flirtLevelPrompt(cfg.flirtLevel)
         val role = personaPrompt(cfg.persona)
         val prompt = """
@@ -253,14 +294,18 @@ object AiClient {
             高冷|缩写内容
             俏皮|缩写内容
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800, cancelTag = cancelTag)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("精简", "高冷", "俏皮"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "缩写结果解析为空"
     }
 
     /** 上下文续写：以输入框现有文字为上文，续写 3 个不同走向的后续。 */
-    fun continueDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+    fun continueDraft(
+        cfg: AiConfig,
+        draft: String,
+        cancelTag: String? = null
+    ): Pair<List<Pair<String, String>>, String?> {
         val tail = if (draft.length > 120) draft.takeLast(120) else draft
         val tone = flirtLevelPrompt(cfg.flirtLevel)
         val role = personaPrompt(cfg.persona)
@@ -273,7 +318,7 @@ object AiClient {
             反转|续写内容
             暧昧|续写内容
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800, cancelTag = cancelTag)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("顺势", "反转", "暧昧"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "续写结果解析为空"
@@ -284,7 +329,8 @@ object AiClient {
         cfg: AiConfig,
         category: String,
         contextText: String = "",
-        count: Int = 5
+        count: Int = 5,
+        cancelTag: String? = null
     ): Pair<List<String>, String?> {
         val tone = flirtLevelPrompt(cfg.flirtLevel)
         val role = personaPrompt(cfg.persona)
@@ -300,7 +346,7 @@ object AiClient {
             1. 每条 10～35 字，像真人发微信，不要油腻、不要说教。
             2. 每行输出 1 条，一共 $count 行；不要编号、不要加引号、不要解释或标题。
         """.trimIndent()
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800, cancelTag = cancelTag)
         if (raw == null) return emptyList<String>() to err
         val lines = raw.lines()
             .map { line ->
@@ -315,7 +361,11 @@ object AiClient {
     }
 
     /** 一键中英互译（自动判断中译英或英译中），返回 3 条不同语气译文。 */
-    fun translateDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+    fun translateDraft(
+        cfg: AiConfig,
+        draft: String,
+        cancelTag: String? = null
+    ): Pair<List<Pair<String, String>>, String?> {
         val cjkCount = draft.count { it in '\u4e00'..'\u9fff' }
         val toEnglish = cjkCount * 2 >= draft.length.coerceAtLeast(1) || cjkCount >= 2
         val prompt = if (toEnglish) {
@@ -337,7 +387,7 @@ object AiClient {
                 简洁|中文译文
             """.trimIndent()
         }
-        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800, cancelTag = cancelTag)
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("口语", "礼貌", "简洁"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "翻译结果解析为空"
@@ -426,7 +476,7 @@ object AiClient {
 
     /** 测试 AI 连接是否正常。 */
     fun testConnection(cfg: AiConfig): Pair<Boolean, String> {
-        if (!cfg.isConfigured()) return false to "请先填写服务器地址和 API Key"
+        if (!cfg.isConfigured()) return false to "请先填写服务器地址"
         val (raw, err) = callChat(cfg, "只回复两个字：正常", maxTokens = 200)
         return if (raw != null) {
             true to "连接成功（模型回复：${raw.take(20)}）"
@@ -435,8 +485,18 @@ object AiClient {
         }
     }
 
+    /** 剥离思考型模型输出中的 <think>...</think>；若因 token 耗尽未闭合，亦截断未完成推理避免泄露。 */
+    private fun stripThinkingTags(raw: String): String {
+        var s = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE).replace(raw, "")
+        val unclosedIdx = s.indexOf("<think>", ignoreCase = true)
+        if (unclosedIdx >= 0) {
+            s = s.substring(0, unclosedIdx)
+        }
+        return s.trim()
+    }
+
     private fun parseThreeOptions(raw: String, defaultLabels: List<String>): List<Pair<String, String>> {
-        val stripped = Regex("<think>[\\s\\S]*?</think>").replace(raw, "").trim()
+        val stripped = stripThinkingTags(raw)
         val lines = stripped.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -464,17 +524,36 @@ object AiClient {
     private fun callChat(
         cfg: AiConfig,
         prompt: String,
-        maxTokens: Int
-    ): Pair<String?, String?> = callChatContent(cfg, prompt, maxTokens)
+        maxTokens: Int,
+        cancelTag: String? = null
+    ): Pair<String?, String?> = callChatContent(cfg, prompt, maxTokens, cancelTag = cancelTag)
 
     private fun callChatContent(
         cfg: AiConfig,
         messageContent: Any,
-        maxTokens: Int
+        maxTokens: Int,
+        cancelTag: String? = null,
+        retryAttempt: Int = 0,
+        isTopCall: Boolean = true
     ): Pair<String?, String?> {
         val urlStr = cfg.resolvedUrl()
         if (urlStr.isEmpty()) return null to "服务器地址为空"
+        if (cancelTag != null && cancelTag in cancelledTags) {
+            if (isTopCall) cancelledTags.remove(cancelTag)
+            return null to "已取消请求"
+        }
         var conn: HttpURLConnection? = null
+        fun detachAndCloseConn() {
+            val cur = conn
+            conn = null
+            if (cur != null) {
+                if (cancelTag != null) activeConns.remove(cancelTag, cur)
+                try {
+                    cur.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
+        }
         return try {
             val payload = JSONObject().apply {
                 put("model", cfg.model.ifEmpty { DEFAULT_MODEL })
@@ -496,7 +575,17 @@ object AiClient {
                 readTimeout = 60000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+                if (cfg.apiKey.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+                }
+            }
+            if (cancelTag != null) {
+                activeConns[cancelTag] = conn
+                // 注册连接后二次检查取消标记，消除「检查」与「注册」之间的并发窗口竞态
+                if (cancelTag in cancelledTags) {
+                    detachAndCloseConn()
+                    return null to "已取消请求"
+                }
             }
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
@@ -504,6 +593,12 @@ object AiClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
+                // HTTP 5xx 服务端瞬断自动退避重试 1 次（先从 activeConns 摘除旧连接再重试）
+                if (code in 500..599 && retryAttempt == 0 && (cancelTag == null || cancelTag !in cancelledTags)) {
+                    detachAndCloseConn()
+                    try { Thread.sleep(600L) } catch (_: InterruptedException) {}
+                    return callChatContent(cfg, messageContent, maxTokens, cancelTag, retryAttempt = 1, isTopCall = false)
+                }
                 if (messageContent is JSONArray && (code == 400 || code == 422)) {
                     return null to "当前模型可能不支持图片输入 (HTTP $code)，请在设置中切换视觉模型"
                 }
@@ -514,20 +609,42 @@ object AiClient {
                 .getJSONObject(0)
                 .getJSONObject("message")
             val rawContent = if (msg.isNull("content")) "" else msg.optString("content", "")
-            val content = Regex("<think>[\\s\\S]*?</think>").replace(rawContent, "").trim()
+            val content = stripThinkingTags(rawContent)
             if (content.isNotEmpty()) {
                 content to null
             } else {
                 // 思考型模型可能把 token 全花在推理上导致正文为空：放宽上限重试一次
-                if (maxTokens < 1600) {
-                    return callChatContent(cfg, messageContent, maxTokens = 1600)
+                if (maxTokens < 1600 && (cancelTag == null || cancelTag !in cancelledTags)) {
+                    detachAndCloseConn()
+                    return callChatContent(
+                        cfg,
+                        messageContent,
+                        maxTokens = 1600,
+                        cancelTag = cancelTag,
+                        retryAttempt = retryAttempt,
+                        isTopCall = false
+                    )
                 }
                 null to "AI 返回为空（思考耗尽），再点一次或调低温度"
             }
         } catch (e: Throwable) {
+            if (cancelTag != null && cancelTag in cancelledTags) {
+                return null to "已取消请求"
+            }
+            // 网络瞬断 / 超时自动退避重试 1 次
+            if (retryAttempt == 0 && (e is SocketTimeoutException || e is IOException)) {
+                detachAndCloseConn()
+                try { Thread.sleep(600L) } catch (_: InterruptedException) {}
+                if (cancelTag == null || cancelTag !in cancelledTags) {
+                    return callChatContent(cfg, messageContent, maxTokens, cancelTag, retryAttempt = 1, isTopCall = false)
+                }
+            }
             null to "AI 请求异常: ${e.javaClass.simpleName} ${e.message.orEmpty().take(40)}"
         } finally {
-            conn?.disconnect()
+            detachAndCloseConn()
+            if (isTopCall && cancelTag != null) {
+                cancelledTags.remove(cancelTag)
+            }
         }
     }
 }

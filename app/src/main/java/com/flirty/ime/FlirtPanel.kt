@@ -82,20 +82,6 @@ internal fun KeyboardService.buildFlirtPanel(targetHeight: Int): View {
     // 收起态隐藏顶栏（Tab 行）；各 Tab 操作行末尾均有 ▴/▾ 开关
     if (!flirtCollapsed) root.addView(topRow)
 
-    // 识图后台状态更新监听
-    ScreenReplyBus.onUpdate = {
-        mainHandler.post {
-            updateTopBarButtons()
-            if (panelMode == PanelMode.FLIRT && isKeysAreaReady()) {
-                if (ScreenReplyBus.latestReplies.isNotEmpty() || ScreenReplyBus.busy) {
-                    flirtTab = FlirtTab.REPLY
-                    flirtCollapsed = false
-                }
-                switchPanel(PanelMode.FLIRT)
-            }
-        }
-    }
-
     // 2. 当前 Tab 内容区（占满剩余高度，内部独立滚动；快捷编辑键已整合到顶部候选栏，不挤占下方内容区）
     val body: View = when (flirtTab) {
         FlirtTab.REPLY -> buildFlirtReplyTab(cfg)
@@ -261,14 +247,18 @@ private fun KeyboardService.flirtPhraseCard(
     return row
 }
 
-/** 统一 AI 加载中卡片：旋转 ProgressBar + 动态读秒，让用户清晰看到正在请求且未卡死。 */
-private fun KeyboardService.aiLoadingCard(actionTitle: String, detail: String = "模型思考中，请稍候"): Pair<View, () -> Unit> {
-    val startMs = System.currentTimeMillis()
+/** 统一 AI 加载中卡片：旋转 ProgressBar + 动态读秒 + 一键取消，支持重绘后保留已耗时。 */
+private fun KeyboardService.aiLoadingCard(
+    actionTitle: String,
+    detail: String = "模型思考中，请稍候",
+    startMs: Long = System.currentTimeMillis(),
+    onCancel: (() -> Unit)? = null
+): Pair<View, () -> Unit> {
     val card = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = makeKeyBg(palette.aiCardBg, palette.aiCardBg)
-        setPadding(dp(12), dp(10), dp(12), dp(10))
+        setPadding(dp(12), dp(10), dp(10), dp(10))
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
             setMargins(0, dp(3), 0, dp(4))
         }
@@ -288,8 +278,9 @@ private fun KeyboardService.aiLoadingCard(actionTitle: String, detail: String = 
         textSize = 13.5f
         setTextColor(palette.textGold)
     }
+    val initSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
     val subTv = TextView(this).apply {
-        text = "已耗时 0s · $detail"
+        text = "已耗时 ${initSec}s · $detail"
         textSize = 11.5f
         setTextColor(palette.textHint)
         setPadding(0, dp(2), 0, 0)
@@ -297,6 +288,26 @@ private fun KeyboardService.aiLoadingCard(actionTitle: String, detail: String = 
     textCol.addView(titleTv)
     textCol.addView(subTv)
     card.addView(textCol)
+    if (onCancel != null) {
+        card.addView(Button(this).apply {
+            text = "取消"
+            isAllCaps = false
+            textSize = 12f
+            includeFontPadding = false
+            setTextColor(palette.dangerText)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(dp(8), 0, dp(8), 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-2, dp(28)).apply {
+                setMargins(dp(6), 0, 0, 0)
+            }
+            setOnClickListener {
+                vibrate(this)
+                onCancel()
+            }
+        })
+    }
 
     var stopped = false
     val tick = object : Runnable {
@@ -384,14 +395,16 @@ private fun KeyboardService.buildFlirtReplyTab(cfg: AiConfig): View {
             setMargins(0, 0, 0, dp(4))
         }
     }
+    val replyBusy = aiBusy && aiBusyTab == FlirtTab.REPLY
     val replyBtn = Button(this).apply {
-        text = "📋 剪贴回"
+        text = if (replyBusy) "⏳ 思考中…" else "📋 剪贴回"
         isAllCaps = false
         textSize = 12.5f
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         includeFontPadding = false
-        setTextColor(palette.textPrimary)
+        isEnabled = !aiBusy
+        setTextColor(if (replyBusy) palette.textGold else palette.textPrimary)
         background = makeKeyBg(palette.aiReplyBg, palette.aiReplyPressed)
         setPadding(dp(2), dp(7), dp(2), dp(7))
         minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
@@ -407,7 +420,8 @@ private fun KeyboardService.buildFlirtReplyTab(cfg: AiConfig): View {
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         includeFontPadding = false
-        isEnabled = !ScreenReplyBus.busy
+        isEnabled = !ScreenReplyBus.busy && !aiBusy
+        alpha = if (aiBusy) 0.45f else 1f
         setTextColor(palette.textPrimary)
         background = makeKeyBg(palette.activeBg, palette.activePressed)
         setPadding(dp(2), dp(7), dp(2), dp(7))
@@ -428,7 +442,8 @@ private fun KeyboardService.buildFlirtReplyTab(cfg: AiConfig): View {
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         includeFontPadding = false
-        isEnabled = !ScreenReplyBus.busy
+        isEnabled = !ScreenReplyBus.busy && !aiBusy
+        alpha = if (aiBusy) 0.45f else 1f
         setTextColor(palette.textPrimary)
         background = makeKeyBg(palette.activeBg, palette.activePressed)
         setPadding(dp(2), dp(7), dp(2), dp(7))
@@ -446,50 +461,56 @@ private fun KeyboardService.buildFlirtReplyTab(cfg: AiConfig): View {
             Toast.makeText(this, "AI 正在思考中，请稍候…", Toast.LENGTH_SHORT).show()
             return@setOnClickListener
         }
-        val ctx = lastContext.ifEmpty { captureCurrentClipboard() }.also { lastContext = it }
+        // 每次点击前先同步最新剪贴板，若剪贴板有新内容则自动覆盖旧的 lastContext
+        captureCurrentClipboard()
+        val ctx = lastContext
         if (ctx.isEmpty()) {
             Toast.makeText(this, "先复制对方那句，再点生成回复", Toast.LENGTH_SHORT).show()
             return@setOnClickListener
         }
         val liveCfg = AiClient.loadConfig(this)
         if (!liveCfg.isConfigured()) {
-            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写服务器与 Key", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写服务器地址", Toast.LENGTH_LONG).show()
             return@setOnClickListener
         }
         aiBusy = true
-        replyBtn.text = "⏳ 思考中…"
-        replyBtn.setTextColor(palette.textGold)
-        replyBtn.isEnabled = false
-        screenBtn.isEnabled = false
-        screenBtn.alpha = 0.45f
-        pickImgBtn.isEnabled = false
-        pickImgBtn.alpha = 0.45f
-        resultsBox.removeAllViews()
-        val (loadingView, stopTimer) = aiLoadingCard("生成回复", "模型：${liveCfg.model}")
-        resultsBox.addView(loadingView)
-        Thread {
-            val (list, err) = AiClient.generateReplies(liveCfg, ctx)
+        aiBusyTab = FlirtTab.REPLY
+        aiBusyAction = "生成回复"
+        aiBusyStartedAt = System.currentTimeMillis()
+        aiBusyModel = liveCfg.model
+        lastReplyError = null
+        val reqSeq = aiRequestSeq.incrementAndGet()
+        val cancelTag = "flirt-$reqSeq"
+        activeAiCancelTag = cancelTag
+        switchPanel(PanelMode.FLIRT)
+        aiExecutor.execute {
+            val (list, err) = AiClient.generateReplies(liveCfg, ctx, cancelTag = cancelTag)
             mainHandler.post {
-                stopTimer()
+                if (aiRequestSeq.get() != reqSeq) return@post
+                activeAiCancelTag = null
                 aiBusy = false
-                replyBtn.text = "📋 剪贴回"
-                replyBtn.setTextColor(palette.textPrimary)
-                replyBtn.isEnabled = true
-                screenBtn.isEnabled = !ScreenReplyBus.busy
-                screenBtn.alpha = 1f
-                pickImgBtn.isEnabled = !ScreenReplyBus.busy
-                pickImgBtn.alpha = 1f
+                aiBusyTab = null
                 if (list.isNotEmpty()) {
+                    // 清空旧的截屏/选图结果，防止切 Tab 或重开面板时旧图回复覆盖新剪贴板回复
+                    ScreenReplyBus.latestReplies = emptyList()
+                    ScreenReplyBus.latestError = null
+                    ScreenReplyBus.statusText = ""
+                    ScreenReplyBus.lastThumbBytes = null
+                    ScreenReplyBus.unread = false
+                    ScreenReplyBus.autoOpenFlirt = false
+                    lastReplyError = null
                     lastReplyResults = list
-                    renderReplyItems(list)
                 } else {
                     val msg = err ?: "AI 调用失败，再点一次"
-                    resultsBox.removeAllViews()
-                    resultsBox.addView(aiErrorCard(msg))
+                    lastReplyError = msg
                     Toast.makeText(svc, msg, Toast.LENGTH_LONG).show()
                 }
+                updateTopBarButtons()
+                if (panelMode == PanelMode.FLIRT && isKeysAreaReady()) {
+                    switchPanel(PanelMode.FLIRT)
+                }
             }
-        }.start()
+        }
     }
     opRow.addView(replyBtn)
     opRow.addView(screenBtn)
@@ -552,6 +573,7 @@ private fun KeyboardService.buildFlirtReplyTab(cfg: AiConfig): View {
                 setOnClickListener {
                     ScreenReplyBus.clearAll()
                     lastReplyResults = emptyList()
+                    lastReplyError = null
                     switchPanel(PanelMode.FLIRT)
                 }
             })
@@ -559,24 +581,29 @@ private fun KeyboardService.buildFlirtReplyTab(cfg: AiConfig): View {
         content.addView(statusCard)
     }
 
-    // 优先展示识图回复，其次展示上次剪贴板 AI 回复
-    if (ScreenReplyBus.latestReplies.isNotEmpty()) {
-        lastReplyResults = ScreenReplyBus.latestReplies
+    // 优先展示进行中的 AI 加载态，其次错误态 / 识图回复 / 上次剪贴板 AI 回复
+    val replyErr = lastReplyError
+    if (replyBusy) {
+        val (loadingView, _) = aiLoadingCard(
+            aiBusyAction.ifEmpty { "生成回复" },
+            "模型：$aiBusyModel",
+            aiBusyStartedAt
+        ) {
+            cancelActiveAiRequest()
+            switchPanel(PanelMode.FLIRT)
+        }
+        resultsBox.addView(loadingView)
+    } else if (replyErr != null && ScreenReplyBus.latestReplies.isEmpty()) {
+        resultsBox.addView(aiErrorCard(replyErr))
+    } else if (ScreenReplyBus.latestReplies.isNotEmpty()) {
         renderReplyItems(ScreenReplyBus.latestReplies)
-        ScreenReplyBus.unread = false
-        ScreenReplyBus.autoOpenFlirt = false
-    } else {
-        if (!ScreenReplyBus.busy && ScreenReplyBus.latestError != null) {
-            ScreenReplyBus.unread = false
-            ScreenReplyBus.autoOpenFlirt = false
-        }
-        if (lastReplyResults.isNotEmpty()) {
-            renderReplyItems(lastReplyResults)
-        }
+    } else if (lastReplyResults.isNotEmpty()) {
+        renderReplyItems(lastReplyResults)
     }
     content.addView(resultsBox)
 
     // 剪贴板预览 + 无 AI 结果时的零延迟本地神回复兜底
+    val hasAiReplies = ScreenReplyBus.latestReplies.isNotEmpty() || lastReplyResults.isNotEmpty()
     if (lastContext.isNotEmpty()) {
         content.addView(TextView(this).apply {
             text = "📋 对方：${lastContext.take(28)}${if (lastContext.length > 28) "…" else ""}"
@@ -584,14 +611,14 @@ private fun KeyboardService.buildFlirtReplyTab(cfg: AiConfig): View {
             setTextColor(palette.textHint)
             setPadding(dp(4), dp(4), dp(4), dp(2))
         })
-        if (lastReplyResults.isEmpty()) {
+        if (!hasAiReplies && !replyBusy) {
             val quick = FlirtBank.matchTriggers(lastContext).shuffled().take(3)
                 .ifEmpty { FlirtBank.rewrite(lastContext).take(3) }
             for (s in quick) {
                 content.addView(flirtPhraseCard(displayLabel = "⚡ $s", commitText = s))
             }
         }
-    } else if (lastReplyResults.isEmpty() && !ScreenReplyBus.busy) {
+    } else if (!hasAiReplies && !replyBusy && !ScreenReplyBus.busy) {
         content.addView(TextView(this).apply {
             text = "💡 复制对方消息后点「剪贴板回复」，或直接「截屏 / 选图回话」"
             textSize = 12.5f
@@ -629,29 +656,24 @@ private fun KeyboardService.buildFlirtWriteTab(cfg: AiConfig): View {
         }
     }
 
-    val allBtns = mutableListOf<Button>()
-    var emptyHintView: TextView? = null
-    fun setAllEnabled(enabled: Boolean, activeBtn: Button? = null) {
-        for (b in allBtns) {
-            b.isEnabled = enabled
-            b.alpha = if (enabled || b === activeBtn) 1f else 0.4f
-            if (enabled) b.setTextColor(palette.textPrimary)
-        }
-    }
+    val writeBusy = aiBusy && aiBusyTab == FlirtTab.WRITE
     fun writeBtn(
         label: String,
         busy: String,
         actionTitle: String,
         bg: Int,
         pressed: Int,
-        call: (AiConfig, String) -> Pair<List<Pair<String, String>>, String?>,
+        call: (AiConfig, String, String?) -> Pair<List<Pair<String, String>>, String?>,
         replaceEditor: Boolean
     ): Button = Button(this).apply {
-        text = label
+        val isThisBusy = writeBusy && aiBusyAction == actionTitle
+        text = if (isThisBusy) busy else label
         isAllCaps = false
         textSize = 12.5f
         includeFontPadding = false
-        setTextColor(palette.textPrimary)
+        isEnabled = !aiBusy
+        alpha = if (!aiBusy || isThisBusy) 1f else 0.4f
+        setTextColor(if (isThisBusy) palette.textGold else palette.textPrimary)
         background = makeKeyBg(bg, pressed)
         setPadding(dp(2), dp(7), dp(2), dp(7))
         minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
@@ -672,37 +694,40 @@ private fun KeyboardService.buildFlirtWriteTab(cfg: AiConfig): View {
             }
             val liveCfg = AiClient.loadConfig(svc)
             if (!liveCfg.isConfigured()) {
-                Toast.makeText(svc, "请先点右上角 ⚙️ 设置填写服务器与 Key", Toast.LENGTH_LONG).show()
+                Toast.makeText(svc, "请先点右上角 ⚙️ 设置填写服务器地址", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
             aiBusy = true
-            val btn = this
-            btn.text = busy
-            btn.setTextColor(palette.textGold)
-            setAllEnabled(false, activeBtn = btn)
-            emptyHintView?.visibility = View.GONE
-            resultsBox.removeAllViews()
-            val (loadingView, stopTimer) = aiLoadingCard(actionTitle, "模型：${liveCfg.model}")
-            resultsBox.addView(loadingView)
-            Thread {
-                val (list, err) = call(liveCfg, draft)
+            aiBusyTab = FlirtTab.WRITE
+            aiBusyAction = actionTitle
+            aiBusyStartedAt = System.currentTimeMillis()
+            aiBusyModel = liveCfg.model
+            lastWriteError = null
+            val reqSeq = aiRequestSeq.incrementAndGet()
+            val cancelTag = "flirt-$reqSeq"
+            activeAiCancelTag = cancelTag
+            switchPanel(PanelMode.FLIRT)
+            aiExecutor.execute {
+                val (list, err) = call(liveCfg, draft, cancelTag)
                 mainHandler.post {
-                    stopTimer()
+                    if (aiRequestSeq.get() != reqSeq) return@post
+                    activeAiCancelTag = null
                     aiBusy = false
-                    btn.text = label
-                    setAllEnabled(true)
+                    aiBusyTab = null
                     if (list.isNotEmpty()) {
+                        lastWriteError = null
                         lastWriteResults = list
                         lastWriteReplace = replaceEditor
-                        renderWriteItems(list, replaceEditor)
                     } else {
                         val msg = err ?: "AI 调用失败，再点一次"
-                        resultsBox.removeAllViews()
-                        resultsBox.addView(aiErrorCard(msg))
+                        lastWriteError = msg
                         Toast.makeText(svc, msg, Toast.LENGTH_LONG).show()
                     }
+                    if (panelMode == PanelMode.FLIRT && isKeysAreaReady()) {
+                        switchPanel(PanelMode.FLIRT)
+                    }
                 }
-            }.start()
+            }
         }
     }
 
@@ -716,14 +741,12 @@ private fun KeyboardService.buildFlirtWriteTab(cfg: AiConfig): View {
     val bTrans = writeBtn("🌐互译", "⏳翻译", "中英互译", palette.activeBg, palette.activePressed, AiClient::translateDraft, true)
     val bExpand = writeBtn("✍️扩写", "⏳扩写", "扩写草稿", palette.aiPolishBg, palette.aiPolishPressed, AiClient::expandDraft, true)
     val bShorten = writeBtn("✂️缩写", "⏳缩写", "精简缩写", palette.aiReplyBg, palette.aiReplyPressed, AiClient::shortenDraft, true)
-    allBtns.addAll(listOf(bPolish, bTrans, bExpand, bShorten))
     btnRow.addView(bPolish)
     btnRow.addView(bTrans)
     btnRow.addView(bExpand)
     btnRow.addView(bShorten)
     if (ctxAiEnabled) {
         val bCont = writeBtn("🖋️续写", "⏳续写", "续写下文", palette.activeBg, palette.activePressed, AiClient::continueDraft, false)
-        allBtns.add(bCont)
         btnRow.addView(bCont)
     }
     btnRow.addView(flirtCollapseToggleBtn())
@@ -744,10 +767,23 @@ private fun KeyboardService.buildFlirtWriteTab(cfg: AiConfig): View {
             setPadding(dp(4), dp(2), dp(4), dp(4))
         })
     }
-    if (lastWriteResults.isNotEmpty()) {
+    val writeErr = lastWriteError
+    if (writeBusy) {
+        val (loadingView, _) = aiLoadingCard(
+            aiBusyAction.ifEmpty { "处理草稿" },
+            "模型：$aiBusyModel",
+            aiBusyStartedAt
+        ) {
+            cancelActiveAiRequest()
+            switchPanel(PanelMode.FLIRT)
+        }
+        resultsBox.addView(loadingView)
+    } else if (writeErr != null) {
+        resultsBox.addView(aiErrorCard(writeErr))
+    } else if (lastWriteResults.isNotEmpty()) {
         renderWriteItems(lastWriteResults, lastWriteReplace)
     } else {
-        val hintTv = TextView(this).apply {
+        content.addView(TextView(this).apply {
             text = if (draftPreview.isEmpty()) {
                 "💡 先在输入框写一句话，再点上方「润色 / 互译 / 扩写 / 缩写」"
             } else {
@@ -757,9 +793,7 @@ private fun KeyboardService.buildFlirtWriteTab(cfg: AiConfig): View {
             setTextColor(palette.textHint)
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(20), dp(8), dp(8))
-        }
-        emptyHintView = hintTv
-        content.addView(hintTv)
+        })
     }
     content.addView(resultsBox)
     scroll.addView(content)
@@ -947,12 +981,14 @@ private fun KeyboardService.buildFlirtPhrasesTab(cfg: AiConfig): View {
             }
         })
     } else {
+        val phrasesBusy = aiBusy && aiBusyTab == FlirtTab.PHRASES
         val genBtn = Button(this).apply {
-            text = "🔄 AI 换一批"
+            text = if (phrasesBusy) "⏳ 现编中…" else "🔄 AI 换一批"
             isAllCaps = false
             textSize = 12f
             includeFontPadding = false
-            setTextColor(palette.textPrimary)
+            isEnabled = !aiBusy
+            setTextColor(if (phrasesBusy) palette.textGold else palette.textPrimary)
             background = makeKeyBg(palette.aiReplyBg, palette.aiReplyPressed)
             setPadding(dp(10), 0, dp(10), 0)
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
@@ -967,39 +1003,43 @@ private fun KeyboardService.buildFlirtPhrasesTab(cfg: AiConfig): View {
             }
             val liveCfg = AiClient.loadConfig(this)
             if (!liveCfg.isConfigured()) {
-                Toast.makeText(this, "请先点右上角 ⚙️ 配置 AI 服务器与 Key", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "请先点右上角 ⚙️ 配置 AI 服务器地址", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
             val targetCat = selectedFlirtCat
-            val ctxForAi = if (targetCat == smartCat) {
-                lastContext.ifEmpty { captureCurrentClipboard() }.also { lastContext = it }
-            } else ""
+            if (targetCat == smartCat) captureCurrentClipboard()
+            val ctxForAi = if (targetCat == smartCat) lastContext else ""
             val sceneName = if (targetCat == smartCat) "顺着对方消息自然接话撩人" else targetCat
             aiBusy = true
-            genBtn.text = "⏳ 现编中…"
-            genBtn.setTextColor(palette.textGold)
-            genBtn.isEnabled = false
-            val (loadingView, stopTimer) = aiLoadingCard("现编「$targetCat」", "模型：${liveCfg.model}")
-            listBox.addView(loadingView, 0)
-            Thread {
-                val (items, err) = AiClient.generateFlirtPhrases(liveCfg, sceneName, ctxForAi, count = 5)
+            aiBusyTab = FlirtTab.PHRASES
+            aiBusyAction = "现编「$targetCat」"
+            aiBusyStartedAt = System.currentTimeMillis()
+            aiBusyModel = liveCfg.model
+            lastPhrasesError = null
+            val reqSeq = aiRequestSeq.incrementAndGet()
+            val cancelTag = "flirt-$reqSeq"
+            activeAiCancelTag = cancelTag
+            switchPanel(PanelMode.FLIRT)
+            aiExecutor.execute {
+                val (items, err) = AiClient.generateFlirtPhrases(liveCfg, sceneName, ctxForAi, count = 5, cancelTag = cancelTag)
                 mainHandler.post {
-                    stopTimer()
+                    if (aiRequestSeq.get() != reqSeq) return@post
+                    activeAiCancelTag = null
                     aiBusy = false
-                    genBtn.text = "🔄 AI 换一批"
-                    genBtn.setTextColor(palette.textPrimary)
-                    genBtn.isEnabled = true
+                    aiBusyTab = null
                     if (items.isNotEmpty()) {
+                        lastPhrasesError = null
                         FlirtBank.saveDynamicForCategory(svc, targetCat, items)
-                        if (selectedFlirtCat == targetCat) renderCurrentCategory()
                     } else {
                         val msg = err ?: "生成失败，请重试"
-                        listBox.removeView(loadingView)
-                        listBox.addView(aiErrorCard(msg), 0)
+                        lastPhrasesError = msg
                         Toast.makeText(svc, msg, Toast.LENGTH_LONG).show()
                     }
+                    if (panelMode == PanelMode.FLIRT && isKeysAreaReady()) {
+                        switchPanel(PanelMode.FLIRT)
+                    }
                 }
-            }.start()
+            }
         }
         barRow.addView(genBtn)
     }
@@ -1007,6 +1047,20 @@ private fun KeyboardService.buildFlirtPhrasesTab(cfg: AiConfig): View {
     wrap.addView(barRow)
 
     renderCurrentCategory()
+    val phrasesErr = lastPhrasesError
+    if (aiBusy && aiBusyTab == FlirtTab.PHRASES) {
+        val (loadingView, _) = aiLoadingCard(
+            aiBusyAction.ifEmpty { "现编情话" },
+            "模型：$aiBusyModel",
+            aiBusyStartedAt
+        ) {
+            cancelActiveAiRequest()
+            switchPanel(PanelMode.FLIRT)
+        }
+        listBox.addView(loadingView, 0)
+    } else if (phrasesErr != null && selectedFlirtCat != favCat) {
+        listBox.addView(aiErrorCard(phrasesErr), 0)
+    }
     val scroll = ScrollView(this).apply {
         isVerticalScrollBarEnabled = false
         layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)

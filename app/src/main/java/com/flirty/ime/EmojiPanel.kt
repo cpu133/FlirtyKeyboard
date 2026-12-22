@@ -52,9 +52,10 @@ internal fun KeyboardService.buildEmojiPanel(panelHeight: Int): View {
                 gravity = Gravity.CENTER_VERTICAL
             }
             for (emoji in chunk) {
+                val isKaomoji = emoji in EmojiBank.kaomoji || (emoji.length > 3 && emoji.any { it in '!'..'~' })
                 val cell = TextView(this).apply {
                     text = emoji
-                    textSize = if (emoji.length <= 2) 22f else 12f
+                    textSize = if (isKaomoji) 12f else 22f
                     setTextColor(palette.textPrimary)
                     gravity = Gravity.CENTER
                     includeFontPadding = false
@@ -86,6 +87,7 @@ internal fun KeyboardService.buildEmojiPanel(panelHeight: Int): View {
                 val cell = TextView(this).apply {
                     text = emoji
                     textSize = 22f
+                    setTextColor(palette.textPrimary)
                     gravity = Gravity.CENTER
                     includeFontPadding = false
                     background = makeKeyBg(0x00000000, palette.funcPressed)
@@ -104,36 +106,38 @@ internal fun KeyboardService.buildEmojiPanel(panelHeight: Int): View {
             col.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
     }
-    col.addView(sectionLabel("🎭 颜文字"))
-    for (chunk in EmojiBank.kaomoji.chunked(3)) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        for (kao in chunk) {
-            val cell = TextView(this).apply {
-                text = kao
-                textSize = 13f
-                setTextColor(palette.textPrimary)
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                maxLines = 1
-                background = makeKeyBg(palette.funcBg, palette.funcPressed)
-                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-                    setMargins(dp(2), dp(2), dp(2), dp(2))
-                }
-                setOnClickListener {
-                    vibrate(this)
-                    recordRecentEmoji(kao)
-                    currentInputConnection?.commitText(kao, 1)
-                }
+    for ((kaoCat, kaoList) in EmojiBank.kaomojiCategories) {
+        col.addView(sectionLabel("🎭 颜文字 · $kaoCat"))
+        for (chunk in kaoList.chunked(3)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
-            row.addView(cell)
+            for (kao in chunk) {
+                val cell = TextView(this).apply {
+                    text = kao
+                    textSize = 12.5f
+                    setTextColor(palette.textPrimary)
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    maxLines = 1
+                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    }
+                    setOnClickListener {
+                        vibrate(this)
+                        recordRecentEmoji(kao)
+                        currentInputConnection?.commitText(kao, 1)
+                    }
+                }
+                row.addView(cell)
+            }
+            repeat(3 - chunk.size) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, dp(36), 1f))
+            }
+            col.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
-        repeat(3 - chunk.size) {
-            row.addView(View(this), LinearLayout.LayoutParams(0, dp(36), 1f))
-        }
-        col.addView(row, LinearLayout.LayoutParams(-1, -2))
     }
 
     val scroll = ScrollView(this).apply {

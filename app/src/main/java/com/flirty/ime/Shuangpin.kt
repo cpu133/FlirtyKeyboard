@@ -98,6 +98,36 @@ object Shuangpin {
         "oo" to "o", "ob" to "ou"
     )
 
+    private val mspyFinals: Map<Char, List<String>> = mapOf(
+        'a' to listOf("a"),
+        'b' to listOf("ou"),
+        'c' to listOf("iao"),
+        'd' to listOf("iang", "uang"),
+        'e' to listOf("e"),
+        'f' to listOf("en"),
+        'g' to listOf("eng"),
+        'h' to listOf("ang"),
+        'i' to listOf("i"),
+        'j' to listOf("an"),
+        'k' to listOf("ao"),
+        'l' to listOf("ai"),
+        'm' to listOf("ian"),
+        'n' to listOf("in"),
+        'o' to listOf("uo", "o"),
+        'p' to listOf("un"),
+        'q' to listOf("iu"),
+        'r' to listOf("uan", "er"),
+        's' to listOf("ong", "iong"),
+        't' to listOf("ue", "ve"),
+        'u' to listOf("u"),
+        // 微软双拼：v=ui/ve(略/虐), y=uai/v(绿/女)+26键无分号时兼顾 ing
+        'v' to listOf("ui", "ve", "ue"),
+        'w' to listOf("ia", "ua"),
+        'x' to listOf("ie"),
+        'y' to listOf("uai", "v", "ing"),
+        'z' to listOf("ei")
+    )
+
     private val mspyZero: Map<String, String> = mapOf(
         "oa" to "a", "ol" to "ai", "oj" to "an", "oh" to "ang", "ok" to "ao",
         "oe" to "e", "oz" to "ei", "of" to "en", "og" to "eng", "or" to "er",
@@ -106,75 +136,150 @@ object Shuangpin {
         "aa" to "a", "ee" to "e"
     )
 
-    /** 将 2 键双拼码解码为合法全拼音节；若无法组成合法音节则返回 null。 */
-    private fun decodePair(
+    /** 双拼解码结果：decoded 为带分词符全拼，rawEnds[k] 为前 k+1 个解码段在原始串中的结束下标。 */
+    data class DecodeResult(
+        val decoded: String,
+        val allDecoded: Boolean,
+        val decodedEnds: IntArray,
+        val rawEnds: IntArray,
+        val altResults: List<Pair<String, IntArray>> = emptyList()
+    )
+
+    /** 将 2 键双拼码解码为所有合法全拼音节（按优先级排序）。 */
+    private fun decodePairAll(
         scheme: ShuangpinScheme,
         c1: Char,
         c2: Char,
         validSyllables: Set<String>
-    ): String? {
+    ): List<String> {
         val pair = "$c1$c2"
         val zeroMap = when (scheme) {
             ShuangpinScheme.XIAOHE -> xiaoheZero
             ShuangpinScheme.ZRM -> zrmZero
             ShuangpinScheme.MSPY -> mspyZero
-            ShuangpinScheme.NONE -> return null
+            ShuangpinScheme.NONE -> return emptyList()
         }
-        zeroMap[pair]?.let { if (it in validSyllables) return it }
+        val out = LinkedHashSet<String>(2)
+        zeroMap[pair]?.let { if (it in validSyllables) out.add(it) }
 
         val ini = initials[c1] ?: c1.toString()
-        val finalsMap = if (scheme == ShuangpinScheme.XIAOHE) xiaoheFinals else zrmFinals
-        val finals = finalsMap[c2] ?: return null
+        val finalsMap = when (scheme) {
+            ShuangpinScheme.XIAOHE -> xiaoheFinals
+            ShuangpinScheme.MSPY -> mspyFinals
+            else -> zrmFinals
+        }
+        val finals = finalsMap[c2] ?: return out.toList()
         for (f in finals) {
             val cand = ini + f
-            if (cand in validSyllables) return cand
-            // j/q/x/y + v 规范表记为 u（如 ju/qu/xu/yu）
-            if (f == "v" && ini in listOf("j", "q", "x", "y")) {
+            if (cand in validSyllables) out.add(cand)
+            // j/q/x/y + v 规范表记为 u（小鹤/自然码便利兼容；微软双拼 y 兼顾 ing，避免误把 jy/qy/xy/yy 解成 ju/qu/xu/yu）
+            if (f == "v" && scheme != ShuangpinScheme.MSPY && ini in listOf("j", "q", "x", "y")) {
                 val uForm = ini + "u"
-                if (uForm in validSyllables) return uForm
+                if (uForm in validSyllables) out.add(uForm)
             }
             // j/q/x/y + ve -> ue
             if (f == "ve" && ini in listOf("j", "q", "x", "y")) {
                 val ueForm = ini + "ue"
-                if (ueForm in validSyllables) return ueForm
+                if (ueForm in validSyllables) out.add(ueForm)
             }
         }
-        return null
+        return out.toList()
     }
 
     /**
-     * 将双拼输入串（可含手动分词符 '）转为全拼串与音节列表。
-     * 返回 Pair(带分词符的全拼串, 原始字符是否全被合法解码)。
+     * 将双拼输入串（可含手动分词符 '）转为全拼串，并记录每段在解码串与原始串中的精确结束偏移。
+     */
+    fun decodeDetailed(
+        scheme: ShuangpinScheme,
+        rawInput: String,
+        validSyllables: Set<String>
+    ): DecodeResult {
+        if (scheme == ShuangpinScheme.NONE || rawInput.isEmpty()) {
+            return DecodeResult(rawInput, false, intArrayOf(), intArrayOf())
+        }
+        val lower = rawInput.lowercase()
+        val outSegs = ArrayList<String>(lower.length)
+        val segRawEnds = ArrayList<Int>(lower.length)
+        val altOptions = ArrayList<List<String>>(lower.length)
+        var allDecoded = true
+        var i = 0
+        while (i < lower.length) {
+            if (lower[i] == '\'') {
+                // 分词符归并到前一段的消耗末尾（若有），避免残留前导/中段 '
+                if (segRawEnds.isNotEmpty()) {
+                    segRawEnds[segRawEnds.lastIndex] = i + 1
+                }
+                i++
+                continue
+            }
+            if (i + 1 < lower.length && lower[i + 1] != '\'') {
+                val syls = decodePairAll(scheme, lower[i], lower[i + 1], validSyllables)
+                if (syls.isNotEmpty()) {
+                    outSegs.add(syls.first())
+                    altOptions.add(syls)
+                    i += 2
+                    var rawEnd = i
+                    while (rawEnd < lower.length && lower[rawEnd] == '\'') rawEnd++
+                    segRawEnds.add(rawEnd)
+                    i = rawEnd
+                    continue
+                }
+            }
+            // 末尾单声母或无法配对的字符：尽量展开 u/i/v -> sh/ch/zh 供前缀匹配
+            val ch = lower[i]
+            val exp = initials[ch] ?: ch.toString()
+            outSegs.add(exp)
+            altOptions.add(listOf(exp))
+            allDecoded = false
+            i++
+            var rawEnd = i
+            while (rawEnd < lower.length && lower[rawEnd] == '\'') rawEnd++
+            segRawEnds.add(rawEnd)
+            i = rawEnd
+        }
+
+        val sb = StringBuilder()
+        val decEnds = IntArray(outSegs.size)
+        for ((idx, seg) in outSegs.withIndex()) {
+            if (idx > 0) sb.append('\'')
+            sb.append(seg)
+            decEnds[idx] = sb.length
+        }
+        val decoded = sb.toString()
+
+        // 微软双拼 ly/ny 等存在双解（lv/ling、nv/ning）时生成最多 2 条备选解码串及其独立的段结束偏移
+        val alts = ArrayList<Pair<String, IntArray>>(2)
+        for (idx in altOptions.indices) {
+            val opts = altOptions[idx]
+            if (opts.size > 1) {
+                for (optIdx in 1 until opts.size) {
+                    val copy = ArrayList(outSegs)
+                    copy[idx] = opts[optIdx]
+                    val altSb = StringBuilder()
+                    val altEnds = IntArray(copy.size)
+                    for ((k, seg) in copy.withIndex()) {
+                        if (k > 0) altSb.append('\'')
+                        altSb.append(seg)
+                        altEnds[k] = altSb.length
+                    }
+                    alts.add(altSb.toString() to altEnds)
+                    if (alts.size >= 2) break
+                }
+            }
+            if (alts.size >= 2) break
+        }
+        return DecodeResult(decoded, allDecoded, decEnds, segRawEnds.toIntArray(), alts)
+    }
+
+    /**
+     * 将双拼输入串（可含手动分词符 '）转为全拼串与是否全解码标记。
      */
     fun decode(
         scheme: ShuangpinScheme,
         rawInput: String,
         validSyllables: Set<String>
     ): Pair<String, Boolean> {
-        if (scheme == ShuangpinScheme.NONE || rawInput.isEmpty()) return rawInput to false
-        val lower = rawInput.lowercase()
-        val segments = lower.split('\'')
-        val outSegs = ArrayList<String>(segments.size * 2)
-        var allDecoded = true
-        for (seg in segments) {
-            if (seg.isEmpty()) continue
-            var i = 0
-            while (i < seg.length) {
-                if (i + 1 < seg.length) {
-                    val syl = decodePair(scheme, seg[i], seg[i + 1], validSyllables)
-                    if (syl != null) {
-                        outSegs.add(syl)
-                        i += 2
-                        continue
-                    }
-                }
-                // 末尾单声母或无法配对的字符：尽量展开 u/i/v -> sh/ch/zh 供前缀匹配
-                val ch = seg[i]
-                outSegs.add(initials[ch] ?: ch.toString())
-                allDecoded = false
-                i++
-            }
-        }
-        return outSegs.joinToString("'") to allDecoded
+        val res = decodeDetailed(scheme, rawInput, validSyllables)
+        return res.decoded to res.allDecoded
     }
 }

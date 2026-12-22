@@ -34,10 +34,17 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <activity
+            android:name=".UserDictActivity"
+            android:exported="false"
+            android:label="个人自学习词库"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <activity
             android:name=".VoicePermissionActivity"
             android:exported="false"
             android:taskAffinity="com.flirty.ime.voice"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
@@ -45,6 +52,7 @@
             android:exported="false"
             android:taskAffinity="com.flirty.ime.imagepick"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
@@ -52,6 +60,7 @@
             android:exported="false"
             android:taskAffinity="com.flirty.ime.screencapture"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service

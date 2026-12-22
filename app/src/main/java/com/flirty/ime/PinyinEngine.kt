@@ -6,6 +6,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /** 拼音候选词项：text 为展示/上屏文本，consumed 为消耗的拼音字母数（用于分段选词）。 */
 data class Candidate(val text: String, val consumed: Int)
@@ -24,7 +25,7 @@ class PinyinEngine(
 ) {
 
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences("flirty_ime_prefs", Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
 
     @Volatile
     var fuzzyPinyin: Boolean = prefs.getBoolean("fuzzy_pinyin", false)
@@ -92,6 +93,11 @@ class PinyinEngine(
 
     /** 动态下一词联想：prevWord -> { nextWord -> count } */
     private val userBigrams = HashMap<String, MutableMap<String, Int>>()
+
+    /** 个人词频后台落盘单线程执行器，避免在主线程同步序列化 JSON。 */
+    private val persistExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PinyinUserDictSaver").apply { isDaemon = true }
+    }
 
     /** 高频中英混输词表（小写键 -> 规范大小写展示）。 */
     private val englishWords: Map<String, List<String>> = mapOf(
@@ -261,7 +267,7 @@ class PinyinEngine(
 
     init {
         Thread({
-            loadUserDict()
+            loadUserDict(clearFirst = false)
             try {
                 val m = LinkedHashMap<String, List<String>>(48000)
                 val buckets = HashMap<Char, ArrayList<Pair<String, List<String>>>>(26)
@@ -309,20 +315,20 @@ class PinyinEngine(
         }, "PinyinWordLoader").start()
     }
 
-    private fun loadUserDict() {
+    private fun loadUserDict(clearFirst: Boolean = true) {
         try {
             val raw = prefs.getString("user_freq_json", null)
             synchronized(userFreq) {
-                userFreq.clear()
+                if (clearFirst) userFreq.clear()
                 if (!raw.isNullOrBlank()) {
                     val root = JSONObject(raw)
                     for (py in root.keys()) {
                         val inner = root.getJSONObject(py)
-                        val map = HashMap<String, Int>()
+                        val map = userFreq.getOrPut(py) { HashMap() }
                         for (w in inner.keys()) {
-                            map[w] = inner.getInt(w)
+                            val loaded = inner.getInt(w)
+                            map[w] = if (clearFirst) loaded else (map[w] ?: 0) + loaded
                         }
-                        userFreq[py] = map
                     }
                 }
             }
@@ -331,16 +337,16 @@ class PinyinEngine(
         try {
             val rawBg = prefs.getString("user_bigrams_json", null)
             synchronized(userBigrams) {
-                userBigrams.clear()
+                if (clearFirst) userBigrams.clear()
                 if (!rawBg.isNullOrBlank()) {
                     val root = JSONObject(rawBg)
                     for (prev in root.keys()) {
                         val inner = root.getJSONObject(prev)
-                        val map = HashMap<String, Int>()
+                        val map = userBigrams.getOrPut(prev) { HashMap() }
                         for (w in inner.keys()) {
-                            map[w] = inner.getInt(w)
+                            val loaded = inner.getInt(w)
+                            map[w] = if (clearFirst) loaded else (map[w] ?: 0) + loaded
                         }
-                        userBigrams[prev] = map
                     }
                 }
             }
@@ -348,9 +354,17 @@ class PinyinEngine(
         }
     }
 
+    /** 释放个人词频后台落盘线程池（服务销毁时调用，避免线程泄漏）。 */
+    fun shutdown() {
+        try {
+            persistExecutor.shutdown()
+        } catch (_: Throwable) {
+        }
+    }
+
     /** 导入备份后热重载个人自学习词频。 */
     fun reloadUserDict() {
-        loadUserDict()
+        loadUserDict(clearFirst = true)
     }
 
     /** 长按候选词时，从个人词频中移除误学词条。 */
@@ -382,44 +396,49 @@ class PinyinEngine(
     }
 
     private fun saveUserDictAsync() {
-        val snapshot = synchronized(userFreq) {
-            // 控制体积：最多保留最近/最高频的 500 个拼音键
-            val entries = if (userFreq.size > 500) {
-                userFreq.entries.sortedByDescending { e -> e.value.values.sum() }.take(500)
-            } else {
-                userFreq.entries.toList()
-            }
-            JSONObject().apply {
-                for ((py, map) in entries) {
-                    val inner = JSONObject()
-                    for ((w, cnt) in map) inner.put(w, cnt)
-                    put(py, inner)
-                }
-            }.toString()
-        }
-        val bgSnapshot = synchronized(userBigrams) {
-            val entries = if (userBigrams.size > 300) {
-                userBigrams.entries.sortedByDescending { e -> e.value.values.sum() }.take(300)
-            } else {
-                userBigrams.entries.toList()
-            }
-            JSONObject().apply {
-                for ((prev, map) in entries) {
-                    val inner = JSONObject()
-                    val topNext = if (map.size > 6) {
-                        map.entries.sortedByDescending { it.value }.take(6)
+        persistExecutor.execute {
+            try {
+                val snapshot = synchronized(userFreq) {
+                    // 控制体积：最多保留最近/最高频的 500 个拼音键
+                    val entries = if (userFreq.size > 500) {
+                        userFreq.entries.sortedByDescending { e -> e.value.values.sum() }.take(500)
                     } else {
-                        map.entries.toList()
+                        userFreq.entries.toList()
                     }
-                    for ((w, cnt) in topNext) inner.put(w, cnt)
-                    put(prev, inner)
+                    JSONObject().apply {
+                        for ((py, map) in entries) {
+                            val inner = JSONObject()
+                            for ((w, cnt) in map) inner.put(w, cnt)
+                            put(py, inner)
+                        }
+                    }.toString()
                 }
-            }.toString()
+                val bgSnapshot = synchronized(userBigrams) {
+                    val entries = if (userBigrams.size > 300) {
+                        userBigrams.entries.sortedByDescending { e -> e.value.values.sum() }.take(300)
+                    } else {
+                        userBigrams.entries.toList()
+                    }
+                    JSONObject().apply {
+                        for ((prev, map) in entries) {
+                            val inner = JSONObject()
+                            val topNext = if (map.size > 6) {
+                                map.entries.sortedByDescending { it.value }.take(6)
+                            } else {
+                                map.entries.toList()
+                            }
+                            for ((w, cnt) in topNext) inner.put(w, cnt)
+                            put(prev, inner)
+                        }
+                    }.toString()
+                }
+                prefs.edit()
+                    .putString("user_freq_json", snapshot)
+                    .putString("user_bigrams_json", bgSnapshot)
+                    .apply()
+            } catch (_: Throwable) {
+            }
         }
-        prefs.edit()
-            .putString("user_freq_json", snapshot)
-            .putString("user_bigrams_json", bgSnapshot)
-            .apply()
     }
 
     /** 记录用户选词，用于个人词频自学习与动态联想（均持久化）。 */
@@ -520,7 +539,7 @@ class PinyinEngine(
     fun decodeShuangpin(scheme: ShuangpinScheme, raw: String): String =
         Shuangpin.decode(scheme, raw, dict.keys).first
 
-    /** 双拼模式候选：将双拼串解码为带分词符的全拼后复用全套词库与整句 DP。 */
+    /** 双拼模式候选：将双拼串解码为带分词符的全拼后复用全套词库、整句 DP 与精确分段消耗映射。 */
     fun shuangpinCandidatesWithSpan(
         scheme: ShuangpinScheme,
         raw: String,
@@ -528,14 +547,47 @@ class PinyinEngine(
     ): List<Candidate> {
         if (raw.isEmpty()) return emptyList()
         if (scheme == ShuangpinScheme.NONE) return candidatesWithSpan(raw, limit)
-        val decoded = decodeShuangpin(scheme, raw)
-        val base = candidatesWithSpan(decoded, limit)
-        if (base.isEmpty()) return emptyList()
-        val firstRawConsumed = if (raw.length >= 2 && raw[0] != '\'' && raw[1] != '\'') 2 else 1
-        return base.map { c ->
-            val mapped = if (c.consumed >= decoded.length) raw.length else firstRawConsumed.coerceAtMost(raw.length)
-            Candidate(c.text, mapped)
+        val res = Shuangpin.decodeDetailed(scheme, raw, dict.keys)
+        val decoded = res.decoded
+        if (decoded.isEmpty()) return emptyList()
+
+        fun mapConsumed(decConsumed: Int, decLen: Int, decEnds: IntArray): Int {
+            if (decConsumed >= decLen || decEnds.isEmpty()) return raw.length
+            // 按对应解码串自身每段的结束位置映射回原始双拼串长度（含可能的尾随 '）
+            for (i in decEnds.indices) {
+                val end = decEnds[i]
+                if (decConsumed <= end || decConsumed == end + 1) {
+                    return res.rawEnds[i].coerceIn(1, raw.length)
+                }
+            }
+            return raw.length
         }
+
+        val out = ArrayList<Candidate>(limit)
+        val seen = HashSet<String>(limit * 2)
+        fun addMapped(c: Candidate, mapped: Int) {
+            if (c.text.isNotEmpty() && seen.add(c.text)) {
+                out.add(Candidate(c.text, mapped))
+            }
+        }
+
+        val base = candidatesWithSpan(decoded, limit)
+        for (c in base) {
+            addMapped(c, mapConsumed(c.consumed, decoded.length, res.decodedEnds))
+        }
+        // 微软双拼 ly/ny 等存在双解时（如 lv/ling），使用各自独立的段偏移表映射消耗长度
+        if (res.altResults.isNotEmpty() && out.size < limit) {
+            val altLimit = maxOf(1, limit / 2)
+            for ((altStr, altEnds) in res.altResults) {
+                for (c in candidatesWithSpan(altStr, altLimit)) {
+                    val mapped = mapConsumed(c.consumed, altStr.length, altEnds)
+                    addMapped(c, mapped)
+                    if (out.size >= limit) break
+                }
+                if (out.size >= limit) break
+            }
+        }
+        return out.take(limit)
     }
 
     /** 日期 / 时间 / 星期快捷候选（rq / sj / xq）。 */
@@ -571,46 +623,103 @@ class PinyinEngine(
         val result = ArrayList<Candidate>()
         val seen = HashSet<String>()
         fun addCand(text: String, consumed: Int) {
-            if (text.isNotEmpty() && seen.add("$text#$consumed") && seen.add(text)) {
+            if (text.isNotEmpty() && seen.add(text)) {
                 result.add(Candidate(text, consumed))
             }
         }
 
-        // 0. 含手动分词符 '（如 xi'an -> 西安、fang'an -> 方案、双拼解码串 ni'hao）
+        // 0. 含手动分词符 '（如 xi'an -> 西安、xi'an'shi -> 西安市、双拼解码串 wo'xi'huan'ni）
         if (lower.contains('\'')) {
-            val segs = lower.split('\'').filter { it.isNotEmpty() }
-            if (segs.isEmpty()) return emptyList()
-            val joined = segs.joinToString("")
+            val segList = ArrayList<String>()
+            val segEnds = ArrayList<Int>()
+            var pos = 0
+            while (pos < n) {
+                if (lower[pos] == '\'') {
+                    pos++
+                    continue
+                }
+                val nextSep = lower.indexOf('\'', pos)
+                val end = if (nextSep < 0) n else nextSep
+                segList.add(lower.substring(pos, end))
+                var consumeEnd = end
+                while (consumeEnd < n && lower[consumeEnd] == '\'') consumeEnd++
+                segEnds.add(consumeEnd)
+                pos = consumeEnd
+            }
+            if (segList.isEmpty()) return emptyList()
+
+            val joined = segList.joinToString("")
+            val segCount = segList.size
+            val lastSeg = segList.last()
+            val lastSegValid = lookupSyllableChars(lastSeg) != null ||
+                words.containsKey(lastSeg) ||
+                (lastSeg.length >= 2 && buildBestSentence(lastSeg) != null)
+
+            // 0.1 个人词频与词库整词命中（过滤字数少于分词段数的歧义单字，如 xi'an 过滤掉「先」）
             for (w in userCandidatesFor(lower)) addCand(w, n)
             for (w in userCandidatesFor(joined)) {
-                if (w.length >= segs.size) addCand(w, n)
+                if (w.length >= segCount) addCand(w, n)
             }
-            // 词库整词命中（过滤字数少于分词段数的歧义单字，如 xi'an 过滤掉单字「先」）
-            val exactWords = words[joined].orEmpty().filter { it.length >= segs.size }
+            val exactWords = words[joined].orEmpty().filter { it.length >= segCount }
             for (w in exactWords) addCand(w, n)
             if (fuzzyPinyin && joined.length <= 12) {
                 for (w in expandFuzzyWordLookups(joined)) {
-                    if (w.length >= segs.size) addCand(w, n)
+                    if (w.length >= segCount) addCand(w, n)
                 }
             }
-            // 按分词段分别取首字/首词拼成强制切分整句
-            val segTops = segs.map { seg ->
-                val c = candidatesWithSpan(seg, 4)
-                if (c.isNotEmpty()) c.map { it.text } else listOf(seg)
+
+            // 0.2 末尾段为未打完的声母（如双拼 ni'h）时，优先词库前缀补全（nih -> 你好）
+            if (!lastSegValid && joined.length in 2..14) {
+                val bucket = wordsByFirstChar[joined[0]]
+                if (bucket != null) {
+                    bucket.asSequence()
+                        .filter { it.first.length > joined.length && it.first.startsWith(joined) }
+                        .flatMap { it.second.asSequence() }
+                        .filter { it.length >= segCount }
+                        .take(6)
+                        .forEach { addCand(it, n) }
+                }
             }
-            val joinedBest = segTops.joinToString("") { it.first() }
-            addCand(joinedBest, n)
-            // 若只有 2 段，再补 2 条次优组合
-            if (segs.size == 2 && segTops[0].size > 1) {
-                addCand(segTops[0][1] + segTops[1][0], n)
+
+            // 0.3 分词对齐整句 DP（支持 3 字以上双拼长句 wo'xi'huan'ni -> 我喜欢你）
+            if (lastSegValid) {
+                buildBestSegmentedSentence(segList)?.let { addCand(it, n) }
             }
-            // 第一段分段选词候选（消耗第一段 + 紧随其后的 '）
-            val firstSeg = segs.first()
-            val firstIdx = lower.indexOf(firstSeg)
-            val afterFirst = firstIdx + firstSeg.length
-            val firstConsume = if (afterFirst < n && lower[afterFirst] == '\'') afterFirst + 1 else afterFirst
+
+            // 0.4 多段前缀选词（从 segCount-1 递减到 2，让长句可按词分段选择）
+            if (segCount >= 3) {
+                for (k in segCount - 1 downTo 2) {
+                    if (result.size >= limit) break
+                    val prefixJoined = segList.subList(0, k).joinToString("")
+                    val consumeLen = segEnds[k - 1].coerceIn(1, n)
+                    for (w in userCandidatesFor(prefixJoined).take(2)) {
+                        if (w.length >= k) addCand(w, consumeLen)
+                    }
+                    words[prefixJoined]?.filter { it.length >= k }?.take(2)?.forEach {
+                        addCand(it, consumeLen)
+                    }
+                    if (k >= 2 && result.size < limit) {
+                        buildBestSegmentedSentence(segList.subList(0, k))?.let {
+                            addCand(it, consumeLen)
+                        }
+                    }
+                }
+            }
+
+            // 0.5 仅 2 段且均完整时补充次优组合
+            if (segCount == 2 && lastSegValid) {
+                val c0 = candidatesWithSpan(segList[0], 3)
+                val c1 = candidatesWithSpan(segList[1], 2)
+                if (c0.size > 1 && c1.isNotEmpty()) {
+                    addCand(c0[1].text + c1[0].text, n)
+                }
+            }
+
+            // 0.6 第一段分段选词候选（消耗第一段 + 紧随其后的 '）
+            val firstSeg = segList.first()
+            val firstConsume = segEnds.first().coerceIn(1, n)
             for (c in candidatesWithSpan(firstSeg, 8)) {
-                addCand(c.text, firstConsume.coerceIn(1, n))
+                addCand(c.text, firstConsume)
             }
             return result.take(limit)
         }
@@ -674,10 +783,14 @@ class PinyinEngine(
         val segmentable = singleChars.isNotEmpty() || sentenceBest != null || exactWords.isNotEmpty() || fuzzyExactWords.isNotEmpty()
 
         if (segmentable) {
-            // 整串精确词 > 模糊词 > 整句 DP > 单音节字
+            // 整串精确词 > 模糊词 > 整句 DP > 可切分歧义串的轻量相邻颠倒纠错 > 单音节字
             for (w in exactWords) addCand(w, n)
             for (w in fuzzyExactWords) addCand(w, n)
             if (sentenceBest != null) addCand(sentenceBest, n)
+            // 即使可被切分为生僻字组合（如 mieyou→灭有、kuiale→亏阿了），无精确词/单音节时仍尝试相邻交换纠错
+            if (exactWords.isEmpty() && fuzzyExactWords.isEmpty() && singleChars.isEmpty() && n in 4..10) {
+                for (c in correctTypoCandidates(lower, swapWordsOnly = true)) addCand(c, n)
+            }
             if (singleChars.isNotEmpty()) {
                 for (c in singleChars.take(3)) addCand(c, n)
                 for (e in engExact) addCand(e, n)
@@ -730,6 +843,63 @@ class PinyinEngine(
         return result.take(limit)
     }
 
+    /** 分词边界对齐的整句 DP：强制尊重 ' 分段边界，同时匹配跨段多音节词条。 */
+    private fun buildBestSegmentedSentence(segs: List<String>): String? {
+        val m = segs.size
+        if (m == 0) return null
+        val dpScore = IntArray(m + 1) { Int.MIN_VALUE / 4 }
+        val dpText = arrayOfNulls<String>(m + 1)
+        dpScore[0] = 0
+        dpText[0] = ""
+
+        for (i in 0 until m) {
+            if (dpText[i] == null) continue
+            val baseScore = dpScore[i]
+            val baseText = dpText[i]!!
+
+            // 1. 尝试合并 2..6 个连续分段查整词（含个人词频与模糊音）
+            val maxSpan = minOf(6, m - i)
+            val spanBuf = StringBuilder()
+            for (span in 1..maxSpan) {
+                spanBuf.append(segs[i + span - 1])
+                val sub = spanBuf.toString()
+                if (span >= 2) {
+                    val userBest = userCandidatesFor(sub).firstOrNull { it.length >= span }
+                    val dictBest = words[sub]?.firstOrNull { it.length >= span }
+                    val fuzzyBest = if (userBest == null && dictBest == null && fuzzyPinyin && sub.length <= 12) {
+                        expandFuzzyWordLookups(sub).firstOrNull { it.length >= span }
+                    } else null
+                    val w = userBest ?: dictBest ?: fuzzyBest
+                    if (w != null) {
+                        val bonus = if (userBest != null) 28 else if (dictBest != null) 24 else 18
+                        val candScore = baseScore + sub.length * 12 + span * 16 + bonus
+                        if (candScore > dpScore[i + span]) {
+                            dpScore[i + span] = candScore
+                            dpText[i + span] = baseText + w
+                        }
+                    }
+                } else {
+                    // 单个分段：优先精确词/单音节首字，再兜底整句 DP（应对类似 nihao'ma）
+                    val seg = segs[i]
+                    val exactWord = words[seg]?.firstOrNull()
+                    val sylChars = lookupSyllableChars(seg)
+                    val piece = when {
+                        sylChars != null -> sylChars[0].toString()
+                        exactWord != null -> exactWord
+                        else -> buildBestSentence(seg)
+                    } ?: continue
+                    val exactBonus = if (dict.containsKey(seg)) 3 else 0
+                    val candScore = baseScore + seg.length * 8 + exactBonus
+                    if (candScore > dpScore[i + 1]) {
+                        dpScore[i + 1] = candScore
+                        dpText[i + 1] = baseText + piece
+                    }
+                }
+            }
+        }
+        return dpText[m]
+    }
+
     /** 整句最优路径 DP：每步尝试词库整词（奖励）或单音节首字，返回完整句子或 null。 */
     private fun buildBestSentence(lower: String): String? {
         val n = lower.length
@@ -758,12 +928,13 @@ class PinyinEngine(
                 }
             }
 
-            // 2. 尝试单音节首字（最长 6 字符）
+            // 2. 尝试单音节首字（最长 6 字符；优先采用个人常用单字以改善多音字/习惯用字）
             val maxSylLen = minOf(6, n - i)
             for (len in 1..maxSylLen) {
                 val sub = lower.substring(i, i + len)
                 val chars = lookupSyllableChars(sub) ?: continue
-                val firstChar = chars[0]
+                val userSingle = userCandidatesFor(sub).firstOrNull { it.length == 1 }
+                val firstChar = userSingle ?: chars[0].toString()
                 // 精确音节略优于模糊音节
                 val exactBonus = if (dict.containsKey(sub)) 3 else 0
                 val candScore = baseScore + len * 8 + exactBonus
@@ -809,17 +980,19 @@ class PinyinEngine(
     )
 
     /**
-     * 智能拼写纠错（仅在输入无法正常切分音节时触发）：
-     * 1. 相邻两字母颠倒（如 nihoa -> nihao、womne -> women、xihuna -> xihuan）
+     * 智能拼写纠错：
+     * 1. 相邻两字母颠倒（如 nihoa -> nihao、mieyou -> meiyou、xihuna -> xihuan）
      * 2. QWERTY 邻键单字误触（如 mihao -> nihao、xihyan -> xihuan）
+     * @param swapWordsOnly 为 true 时仅做 O(n) 相邻交换精确词匹配，供可切分但无精确词的歧义串轻量补充
      */
-    private fun correctTypoCandidates(lower: String): List<String> {
+    private fun correctTypoCandidates(lower: String, swapWordsOnly: Boolean = false): List<String> {
         val n = lower.length
         if (n !in 2..12) return emptyList()
         val out = LinkedHashSet<String>()
 
         fun tryFixed(fixed: String) {
             words[fixed]?.take(2)?.forEach { out.add(it) }
+            if (swapWordsOnly) return
             if (out.size < 4) {
                 buildBestSentence(fixed)?.let { out.add(it) }
             }
@@ -835,8 +1008,10 @@ class PinyinEngine(
             val tmp = arr[i]; arr[i] = arr[i + 1]; arr[i + 1] = tmp
             tryFixed(String(arr))
             arr[i + 1] = arr[i]; arr[i] = tmp
-            if (out.size >= 4) return out.toList()
+            if (out.size >= (if (swapWordsOnly) 2 else 4)) return out.toList()
         }
+
+        if (swapWordsOnly) return out.toList()
 
         // 2. QWERTY 邻键替换（最多 1 处误触）
         for (i in 0 until n) {
@@ -934,16 +1109,16 @@ class PinyinEngine(
         val bestSentence = buildBestT9Sentence(digits, lock)
         if (bestSentence != null) addCand(bestSentence, n)
 
-        // 4. 单音节 T9 命中
+        // 4. 单音节 T9 命中（支持模糊音展开）
         val directSyls = t9Syllables[digits].orEmpty()
             .filter { lock.isEmpty() || it.startsWith(lock) }
         if (directSyls.isNotEmpty()) {
             // 先给每个匹配音节的前 4 个高频字，再补充其余字
             for (syl in directSyls) {
-                dict[syl]?.take(4)?.forEach { addCand(it.toString(), n) }
+                lookupSyllableChars(syl)?.take(4)?.forEach { addCand(it.toString(), n) }
             }
             for (syl in directSyls) {
-                dict[syl]?.drop(4)?.forEach { addCand(it.toString(), n) }
+                lookupSyllableChars(syl)?.drop(4)?.forEach { addCand(it.toString(), n) }
             }
         }
 
@@ -957,12 +1132,12 @@ class PinyinEngine(
                 for ((_, w) in subPairs.take(2)) addCand(w, len)
             }
             if (lock.isNotEmpty() && lock.length <= n) {
-                dict[lock]?.take(8)?.forEach { addCand(it.toString(), lock.length) }
+                lookupSyllableChars(lock)?.take(8)?.forEach { addCand(it.toString(), lock.length) }
             } else {
                 for (len in minOf(6, n - 1) downTo 1) {
                     val syls = t9Syllables[digits.substring(0, len)] ?: continue
                     for (syl in syls.take(3)) {
-                        dict[syl]?.take(4)?.forEach { addCand(it.toString(), len) }
+                        lookupSyllableChars(syl)?.take(4)?.forEach { addCand(it.toString(), len) }
                     }
                     break
                 }
@@ -1014,14 +1189,14 @@ class PinyinEngine(
                 }
             }
 
-            // 2. 尝试单音节首字
+            // 2. 尝试单音节首字（支持模糊音）
             val maxSylLen = minOf(6, n - i)
             for (len in 1..maxSylLen) {
                 val sub = digits.substring(i, i + len)
                 val syl = t9Syllables[sub]?.firstOrNull {
                     i > 0 || lock.isEmpty() || it.startsWith(lock)
                 } ?: continue
-                val ch = dict[syl]?.firstOrNull() ?: continue
+                val ch = lookupSyllableChars(syl)?.firstOrNull() ?: continue
                 val candScore = baseScore + len * 8
                 if (candScore > dpScore[i + len]) {
                     dpScore[i + len] = candScore

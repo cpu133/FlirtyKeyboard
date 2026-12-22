@@ -19,8 +19,14 @@ class ScreenCaptureActivity : Activity() {
         private const val REQ_MEDIA_PROJECTION = 2001
     }
 
+    private var restoredFromState = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            restoredFromState = true
+            return
+        }
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
@@ -30,6 +36,8 @@ class ScreenCaptureActivity : Activity() {
         try {
             startActivityForResult(captureIntent, REQ_MEDIA_PROJECTION)
         } catch (e: Throwable) {
+            ScreenReplyBus.busy = false
+            ScreenReplyBus.notifyUpdated()
             Toast.makeText(this, "无法请求截屏权限: ${e.message}", Toast.LENGTH_SHORT).show()
             finishAndRemoveTask()
         }
@@ -57,5 +65,13 @@ class ScreenCaptureActivity : Activity() {
         }
         finishAndRemoveTask()
         overridePendingTransition(0, 0)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (restoredFromState && !isFinishing) {
+            finishAndRemoveTask()
+            overridePendingTransition(0, 0)
+        }
     }
 }

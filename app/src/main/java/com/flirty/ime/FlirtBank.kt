@@ -144,10 +144,11 @@ object FlirtBank {
         )
     )
 
-    private val recentRewrites = HashSet<String>()
+    private val recentRewrites = LinkedHashSet<String>()
     private var rewriteRot = 0
 
-    /** 智能改写：把对方复制的话变成撩版回复；轮转+记忆避免重复。 */
+    /** 智能改写：把对方复制的话变成撩版回复；线程安全轮转 + FIFO 淘汰避免重复。 */
+    @Synchronized
     fun rewrite(context: String): List<String> {
         if (context.isBlank()) return emptyList()
         val s = context.trim().take(30)
@@ -165,7 +166,7 @@ object FlirtBank {
         val trig = matchTriggers(context)
         val out = ArrayList<String>()
         out.addAll(trig.shuffled().take(2))
-        // 轮转起点 + 跳过最近用过的；若已耗尽则重置记忆避免返回空列表
+        // 轮转起点 + 跳过最近用过的；若已耗尽则按 FIFO 淘汰旧记录避免返回空列表
         var i = rewriteRot
         var guard = 0
         while (out.size < 5 && guard < templates.size * 2) {
@@ -175,7 +176,14 @@ object FlirtBank {
             guard++
         }
         if (out.size < 3) {
-            recentRewrites.clear()
+            val toDrop = (recentRewrites.size / 2).coerceAtLeast(1)
+            val it = recentRewrites.iterator()
+            var dropped = 0
+            while (it.hasNext() && dropped < toDrop) {
+                it.next()
+                it.remove()
+                dropped++
+            }
             guard = 0
             while (out.size < 5 && guard < templates.size) {
                 val t = templates[i % templates.size].invoke()
@@ -185,8 +193,15 @@ object FlirtBank {
             }
         }
         rewriteRot = i % templates.size
-        recentRewrites.addAll(out)
-        if (recentRewrites.size > 60) recentRewrites.clear()
+        for (item in out) {
+            recentRewrites.remove(item)
+            recentRewrites.add(item)
+        }
+        val it = recentRewrites.iterator()
+        while (recentRewrites.size > 60 && it.hasNext()) {
+            it.next()
+            it.remove()
+        }
         return out.distinct().take(6)
     }
 

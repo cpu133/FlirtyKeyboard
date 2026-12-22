@@ -22,6 +22,7 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
@@ -60,6 +61,9 @@ class SettingsActivity : Activity() {
     private lateinit var heightBtns: Map<String, Button>
     private var selectedOneHand: String = "off"
     private lateinit var oneHandBtns: Map<String, Button>
+    private var syncedPersona: String = "default"
+    private var syncedLayout: String = "qwerty"
+    private var syncedOneHand: String = "off"
     private val quickPhrases = LinkedHashMap<String, String>()
     private lateinit var phraseListContainer: LinearLayout
     private lateinit var testBtn: Button
@@ -71,6 +75,7 @@ class SettingsActivity : Activity() {
 
         val cfg = AiClient.loadConfig(this)
         selectedPersona = cfg.persona
+        syncedPersona = selectedPersona
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
         val hapticEnabled = prefs.getBoolean("haptic_enabled", true)
@@ -79,9 +84,11 @@ class SettingsActivity : Activity() {
         selectedShuangpin = prefs.getString("shuangpin_scheme", "none") ?: "none"
         selectedLayout = prefs.getString("input_layout", null)
             ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
+        syncedLayout = selectedLayout
         selectedTheme = prefs.getString("theme_mode", "system") ?: "system"
         selectedHeight = prefs.getString("key_height", "normal") ?: "normal"
         selectedOneHand = prefs.getString("one_hand_mode", "off") ?: "off"
+        syncedOneHand = selectedOneHand
         quickPhrases.clear()
         quickPhrases.putAll(QuickPhrases.load(this))
 
@@ -209,6 +216,7 @@ class SettingsActivity : Activity() {
                 Thread {
                     val (models, err) = AiClient.fetchModels(cur)
                     mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
                         fetchModelsBtn.isEnabled = true
                         fetchModelsBtn.text = "获取模型"
                         if (models.isNotEmpty()) {
@@ -251,7 +259,7 @@ class SettingsActivity : Activity() {
         val styleCard = cardContainer()
         styleCard.addView(cardTitle("🎛️ 生成参数与撩骚程度"))
 
-        val initTempStep = (cfg.temperature * 10f).toInt().coerceIn(0, 15)
+        val initTempStep = Math.round(cfg.temperature * 10f).coerceIn(0, 15)
         tempLabel = TextView(this).apply {
             text = formatTempLabel(initTempStep / 10f)
             textSize = 14f
@@ -717,6 +725,21 @@ class SettingsActivity : Activity() {
         backupRow.addView(exportBtn)
         backupRow.addView(importBtn)
         backupCard.addView(backupRow)
+
+        val userDictBtn = Button(this).apply {
+            text = "📚 管理个人自学习词库（查看 / 删除 / 清空） ›"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = roundedBg(0xFF282842.toInt(), 8)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(38)).apply {
+                setMargins(0, dp(8), 0, dp(2))
+            }
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, UserDictActivity::class.java))
+            }
+        }
+        backupCard.addView(userDictBtn)
         root.addView(backupCard)
 
         // 操作按钮行
@@ -756,6 +779,7 @@ class SettingsActivity : Activity() {
                 Thread {
                     val (ok, msg) = AiClient.testConnection(cur)
                     mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
                         testBtn.isEnabled = true
                         testBtn.text = "🔌 测试连接"
                         Toast.makeText(
@@ -803,17 +827,35 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         if (::fuzzySwitch.isInitialized) {
-            fuzzySwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                .getBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
+            fuzzySwitch.isChecked = prefs.getBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
         }
         if (::ctxSwitch.isInitialized) {
-            ctxSwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                .getBoolean("ctx_ai", ctxSwitch.isChecked)
+            ctxSwitch.isChecked = prefs.getBoolean("ctx_ai", ctxSwitch.isChecked)
         }
         if (::tradSwitch.isInitialized) {
-            tradSwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                .getBoolean("traditional_mode", tradSwitch.isChecked)
+            tradSwitch.isChecked = prefs.getBoolean("traditional_mode", tradSwitch.isChecked)
+        }
+        // 同步键盘端快捷切换过的偏好（仅当外部 prefs 发生变化时更新，避免覆盖本页未保存操作）
+        val livePersona = prefs.getString("ai_persona", "default").orEmpty().ifEmpty { "default" }
+        if (livePersona != syncedPersona) {
+            syncedPersona = livePersona
+            selectedPersona = livePersona
+            if (::personaBtns.isInitialized) refreshPersonaButtons()
+        }
+        val liveLayout = prefs.getString("input_layout", null)
+            ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
+        if (liveLayout != syncedLayout) {
+            syncedLayout = liveLayout
+            selectedLayout = liveLayout
+            if (::layoutBtns.isInitialized) refreshLayoutButtons()
+        }
+        val liveOneHand = prefs.getString("one_hand_mode", "off") ?: "off"
+        if (liveOneHand != syncedOneHand) {
+            syncedOneHand = liveOneHand
+            selectedOneHand = liveOneHand
+            if (::oneHandBtns.isInitialized) refreshOneHandButtons()
         }
     }
 
@@ -830,8 +872,7 @@ class SettingsActivity : Activity() {
     private fun saveAll(): AiConfig {
         val cfg = currentFormConfig()
         AiClient.saveConfig(this, cfg)
-        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-            .edit()
+        val prefsEdit = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE).edit()
             .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
             .putBoolean("haptic_enabled", hapticSwitch.isChecked)
             .putBoolean("ctx_ai", ctxSwitch.isChecked)
@@ -842,7 +883,13 @@ class SettingsActivity : Activity() {
             .putString("theme_mode", selectedTheme)
             .putString("key_height", selectedHeight)
             .putString("one_hand_mode", selectedOneHand)
-            .apply()
+        if (selectedOneHand != "off") {
+            prefsEdit.putBoolean("split_keyboard", false)
+        }
+        prefsEdit.apply()
+        syncedPersona = selectedPersona
+        syncedLayout = selectedLayout
+        syncedOneHand = selectedOneHand
         QuickPhrases.save(this, quickPhrases)
         return cfg
     }
@@ -866,7 +913,20 @@ class SettingsActivity : Activity() {
                 try {
                     val obj = JSONObject()
                     for ((k, v) in prefs.all) {
-                        if (v != null) obj.put(k, v)
+                        when (v) {
+                            null -> Unit
+                            is Set<*> -> {
+                                val arr = JSONArray()
+                                for (item in v) {
+                                    if (item is String) arr.put(item)
+                                }
+                                obj.put(
+                                    k,
+                                    JSONObject().put("__type", "string_set").put("values", arr)
+                                )
+                            }
+                            else -> obj.put(k, v)
+                        }
                     }
                     contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(obj.toString(2).toByteArray(Charsets.UTF_8))
@@ -881,15 +941,42 @@ class SettingsActivity : Activity() {
                     val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
                         ?.use { it.readText() }.orEmpty()
                     val obj = JSONObject(raw)
-                    val editor = prefs.edit()
+                    if (obj.length() == 0) {
+                        Toast.makeText(this, "❌ 备份文件为空", Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    val editor = prefs.edit().clear()
+                    val floatKeys = setOf("ai_temp")
+                    val intKeys = setOf("ai_flirt_level")
+                    val longKeys = setOf("backup_restored_at")
                     for (k in obj.keys()) {
                         val v = obj.get(k)
-                        when (v) {
-                            is Boolean -> editor.putBoolean(k, v)
-                            is Int -> editor.putInt(k, v)
-                            is Long -> editor.putLong(k, v)
-                            is Double -> editor.putFloat(k, v.toFloat())
-                            is String -> editor.putString(k, v)
+                        when {
+                            v is JSONObject && v.optString("__type") == "string_set" -> {
+                                val arr = v.optJSONArray("values")
+                                val set = LinkedHashSet<String>()
+                                if (arr != null) {
+                                    for (i in 0 until arr.length()) {
+                                        set.add(arr.optString(i, ""))
+                                    }
+                                }
+                                editor.putStringSet(k, set)
+                            }
+                            v is JSONArray -> {
+                                val set = LinkedHashSet<String>()
+                                for (i in 0 until v.length()) {
+                                    set.add(v.optString(i, ""))
+                                }
+                                editor.putStringSet(k, set)
+                            }
+                            k in floatKeys && v is Number -> editor.putFloat(k, v.toFloat())
+                            k in intKeys && v is Number -> editor.putInt(k, v.toInt())
+                            k in longKeys && v is Number -> editor.putLong(k, v.toLong())
+                            v is Boolean -> editor.putBoolean(k, v)
+                            v is Int -> editor.putInt(k, v)
+                            v is Long -> editor.putLong(k, v)
+                            v is Double -> editor.putFloat(k, v.toFloat())
+                            v is String -> editor.putString(k, v)
                         }
                     }
                     editor.putLong("backup_restored_at", System.currentTimeMillis())

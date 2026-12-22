@@ -24,8 +24,14 @@ class ImagePickActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var restoredFromState = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            restoredFromState = true
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "image/*"
@@ -33,6 +39,8 @@ class ImagePickActivity : Activity() {
         try {
             startActivityForResult(intent, REQ_PICK_IMAGE)
         } catch (e: Throwable) {
+            ScreenReplyBus.busy = false
+            ScreenReplyBus.notifyUpdated()
             Toast.makeText(this, "无法打开图片选择器: ${e.message}", Toast.LENGTH_SHORT).show()
             finishAndRemoveTask()
         }
@@ -53,6 +61,14 @@ class ImagePickActivity : Activity() {
         finishAndRemoveTask()
         overridePendingTransition(0, 0)
         ScreenReplyBus.requestReopenKeyboard()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (restoredFromState && !isFinishing) {
+            finishAndRemoveTask()
+            overridePendingTransition(0, 0)
+        }
     }
 
     private fun processPickedImage(uri: Uri) {

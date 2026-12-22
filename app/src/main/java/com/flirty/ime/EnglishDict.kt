@@ -111,7 +111,88 @@ object EnglishDict {
             .apply()
     }
 
-    /** 返回与当前英文输入前缀匹配的候选词（个人自学习词优先，保留用户输入的大小写格式）。 */
+    /** 长按英文候选词时，从个人自学习英文词库移除误学词条。 */
+    fun removeUserWord(ctx: Context, word: String): Boolean {
+        val lower = word.trim().lowercase()
+        if (lower.isEmpty()) return false
+        var snapshot: String? = null
+        val removed = synchronized(userWords) {
+            if (userWords.remove(lower) != null) {
+                snapshot = JSONObject().apply {
+                    for ((k, pair) in userWords) {
+                        put(k, JSONObject().put("w", pair.first).put("c", pair.second))
+                    }
+                }.toString()
+                true
+            } else {
+                false
+            }
+        }
+        if (removed && snapshot != null) {
+            ctx.applicationContext
+                .getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_USER_EN, snapshot)
+                .apply()
+        }
+        return removed
+    }
+
+    /** 列出所有个人自学习英文词（按词频降序），供个人词库管理页展示。 */
+    fun listUserWords(ctx: Context): List<Pair<String, Int>> {
+        loadUserWords(ctx)
+        return synchronized(userWords) {
+            userWords.values.sortedByDescending { it.second }
+        }
+    }
+
+    /** 清空全部个人自学习英文词。 */
+    fun clearUserWords(ctx: Context) {
+        synchronized(userWords) {
+            userWords.clear()
+        }
+        ctx.applicationContext
+            .getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(PREF_USER_EN)
+            .apply()
+    }
+
+    /** 判断两个英文小写词是否仅差 1 步常见误触（相邻颠倒 / 单字替换 / 多打或漏打 1 字母）。 */
+    private fun isEditDistanceOneOrSwap(a: String, b: String): Boolean {
+        val la = a.length
+        val lb = b.length
+        val diff = la - lb
+        if (diff < -1 || diff > 1) return false
+        if (la == lb) {
+            var i = 0
+            while (i < la && a[i] == b[i]) i++
+            if (i == la) return false
+            // 相邻字母交换（如 teh -> the, freind -> friend）
+            if (i + 1 < la && a[i] == b[i + 1] && a[i + 1] == b[i]) {
+                return a.regionMatches(i + 2, b, i + 2, la - i - 2)
+            }
+            // 单字母替换（如 wrld / helko -> hello）
+            return a.regionMatches(i + 1, b, i + 1, la - i - 1)
+        }
+        val shorter = if (la < lb) a else b
+        val longer = if (la < lb) b else a
+        var i = 0
+        var j = 0
+        var skipped = false
+        while (i < shorter.length && j < longer.length) {
+            if (shorter[i] == longer[j]) {
+                i++; j++
+            } else if (!skipped) {
+                skipped = true; j++
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /** 返回与当前英文输入前缀匹配的候选词（个人自学习词优先，保留大小写，并在命中不足时补充轻量拼写纠错）。 */
     fun candidates(prefix: String, limit: Int = 12): List<String> {
         if (prefix.length < 2) return emptyList()
         val lower = prefix.lowercase()
@@ -147,6 +228,27 @@ object EnglishDict {
         }
         exact.forEach { out.add(it) }
         matched.forEach { out.add(it) }
+
+        // 轻量英文拼写纠错（长度 >= 3 且正常匹配较少时，补充相邻颠倒 / 编辑距离 1 候选）
+        if (lower.length >= 3 && out.size < 4) {
+            synchronized(userWords) {
+                for ((wl, pair) in userWords) {
+                    if (isEditDistanceOneOrSwap(lower, wl)) {
+                        out.add(applyCase(pair.first, firstUpper, allUpper))
+                        if (out.size >= limit) break
+                    }
+                }
+            }
+            if (out.size < limit) {
+                for (w in words) {
+                    val wl = w.lowercase()
+                    if (isEditDistanceOneOrSwap(lower, wl)) {
+                        out.add(applyCase(w, firstUpper, allUpper))
+                        if (out.size >= limit) break
+                    }
+                }
+            }
+        }
         return out.take(limit)
     }
 

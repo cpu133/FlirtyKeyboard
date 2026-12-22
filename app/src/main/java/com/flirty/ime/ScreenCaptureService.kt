@@ -1,5 +1,6 @@
 package com.flirty.ime
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -19,6 +20,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Base64
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,7 +50,14 @@ class ScreenCaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startCaptureForeground()
+        // Android 12+ 要求 startForegroundService 启动后必须在 5s 内调用 startForeground，
+        // 即使参数异常也先尝试拉起前台通知再清理退出，避免 ForegroundServiceDidNotStartInTimeException
+        try {
+            startCaptureForeground()
+        } catch (e: Throwable) {
+            finishWithError("截屏前台服务启动失败: ${e.javaClass.simpleName}")
+            return START_NOT_STICKY
+        }
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         @Suppress("DEPRECATION")
@@ -57,7 +67,7 @@ class ScreenCaptureService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
 
-        if (resultCode == 0 || resultData == null) {
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
             finishWithError("截屏授权数据无效")
             return START_NOT_STICKY
         }
@@ -123,14 +133,19 @@ class ScreenCaptureService : Service() {
             mp.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     releaseCaptureResources()
+                    // 若尚未抓到有效帧就被系统/用户撤销权限，立刻复位状态并停止服务，避免界面永远卡在「识图中」
+                    if (captured.compareAndSet(false, true)) {
+                        finishWithError("截屏权限已中止，请重试")
+                    }
                 }
             }, mainHandler)
 
             val dm = resources.displayMetrics
+            val (realW, realH) = getRealScreenSize()
             val maxW = 720
-            val scale = if (dm.widthPixels > maxW) maxW.toFloat() / dm.widthPixels else 1f
-            val w = (dm.widthPixels * scale).toInt().coerceAtLeast(320)
-            val h = (dm.heightPixels * scale).toInt().coerceAtLeast(480)
+            val scale = if (realW > maxW) maxW.toFloat() / realW else 1f
+            val w = (realW * scale).toInt().coerceAtLeast(320)
+            val h = (realH * scale).toInt().coerceAtLeast(480)
 
             val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
             imageReader = reader
@@ -168,10 +183,13 @@ class ScreenCaptureService : Service() {
                 }
 
                 val bmp = cropped ?: return@setOnImageAvailableListener
-                // 跳过刚创建 VirtualDisplay 时常见的全黑空帧（最多跳过 12 帧）
+                // 跳过刚创建 VirtualDisplay 时常见的全黑空帧（最多跳过 12 帧，超限立即快速失败）
                 if (isMostlyBlack(bmp)) {
                     bmp.recycle()
-                    skippedBlackFrames.incrementAndGet()
+                    if (skippedBlackFrames.incrementAndGet() >= 12 && captured.compareAndSet(false, true)) {
+                        releaseCaptureResources()
+                        finishWithError("截屏画面全黑（当前界面可能禁止录屏，请用系统截屏后点「🖼️ 选图」）")
+                    }
                     return@setOnImageAvailableListener
                 }
 
@@ -233,6 +251,24 @@ class ScreenCaptureService : Service() {
         } catch (e: Throwable) {
             releaseCaptureResources()
             finishWithError("截屏启动失败: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun getRealScreenSize(): Pair<Int, Int> {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val b = wm.currentWindowMetrics.bounds
+                b.width() to b.height()
+            } else {
+                val real = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(real)
+                real.widthPixels to real.heightPixels
+            }
+        } catch (_: Throwable) {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
         }
     }
 
@@ -325,7 +361,13 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         releaseCaptureResources()
+        // 若服务在抓帧/识图完成前被系统强杀，复位 busy 状态防止键盘永远显示识图中
+        if (ScreenReplyBus.busy) {
+            ScreenReplyBus.busy = false
+            ScreenReplyBus.notifyUpdated()
+        }
         super.onDestroy()
     }
 }

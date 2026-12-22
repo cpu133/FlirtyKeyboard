@@ -13,8 +13,14 @@ class VoicePermissionActivity : Activity() {
         private const val REQ_RECORD_AUDIO = 3001
     }
 
+    private var restoredFromState = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            restoredFromState = true
+            return
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             finishAndRemoveTask()
             return
@@ -38,5 +44,13 @@ class VoicePermissionActivity : Activity() {
         }
         finishAndRemoveTask()
         overridePendingTransition(0, 0)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (restoredFromState && !isFinishing) {
+            finishAndRemoveTask()
+            overridePendingTransition(0, 0)
+        }
     }
 }

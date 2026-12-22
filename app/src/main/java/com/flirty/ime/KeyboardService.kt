@@ -38,6 +38,8 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import kotlin.math.abs
 
@@ -74,13 +76,16 @@ class KeyboardService : InputMethodService() {
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val composing = StringBuilder()
     private val selectedPrefix = StringBuilder()
+    private val selectedPrefixSimp = StringBuilder()
     private val sessionPinyin = StringBuilder()
+    private var sessionDirty = false
     private var lastCommitted = ""
     internal var panelMode = PanelMode.KEYBOARD
     internal var lastContext = ""
     private var englishMode = false
     private var numberMode = false
     private var symbolMode = false
+    private var symbolPage: Int = 0
     private var inputLayout = InputLayout.QWERTY
     internal val t9Mode: Boolean get() = inputLayout == InputLayout.T9
     internal val strokeMode: Boolean get() = inputLayout == InputLayout.STROKE
@@ -88,7 +93,24 @@ class KeyboardService : InputMethodService() {
     private var shiftState = ShiftState.OFF
     private var lastShiftTapTime = 0L
     internal var aiBusy = false
+    internal var aiBusyTab: FlirtTab? = null
+    internal var aiBusyAction: String = ""
+    internal var aiBusyStartedAt: Long = 0L
+    internal var aiBusyModel: String = ""
+    internal val aiExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "FlirtyAiWorker").apply { isDaemon = true }
+    }
+    internal val aiRequestSeq = AtomicInteger(0)
+    internal var activeAiCancelTag: String? = null
+    internal var lastReplyError: String? = null
+    internal var lastWriteError: String? = null
+    internal var lastPhrasesError: String? = null
+    internal var refreshExpandedCandidates: (() -> Unit)? = null
     internal var palette: KeyboardPalette = ThemeColors.DARK
+    private var lastOrientation: Int = Configuration.ORIENTATION_UNDEFINED
+    private var lastScreenWidthDp: Int = 0
+    private var lastScreenHeightDp: Int = 0
+    private var lastFontScale: Float = 1f
     private var keyHeightMode: String = "normal"
     private var oneHandMode: String = "off"
     private var hapticEnabled: Boolean = true
@@ -99,7 +121,10 @@ class KeyboardService : InputMethodService() {
     private var autoForcedMode = false
     internal var quickPhrases: Map<String, String> = emptyMap()
     internal var editSelecting = false
-    internal var lastDeletedText = ""
+    private data class UndoEntry(val text: String, val cursorPos: Int)
+    private val undoStack = ArrayDeque<UndoEntry>()
+    internal var clipboardFilterMode: String = "all"
+    internal var clipboardKeyword: String = ""
     private var lastSpaceTapTime = 0L
     private var splitMode: Boolean = false
     internal var ctxAiEnabled: Boolean = false
@@ -129,17 +154,20 @@ class KeyboardService : InputMethodService() {
     )
 
     private var t9SideBar: LinearLayout? = null
+    private var t9ClearOrBangBtn: Button? = null
     private var multiTapDigit: Char = '\u0000'
     private var multiTapIndex: Int = 0
     private var multiTapRunnable: Runnable? = null
 
     internal val clipboardHistory = ArrayDeque<String>()
     internal val pinnedClipboard = LinkedHashSet<String>()
+    private var lastClipSnapshot: String = ""
     private var pendingOtpCode: String = ""
     private var pendingOtpTime: Long = 0L
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
     private var backspaceRunnable: Runnable? = null
+    private var spaceVoiceRunnable: Runnable? = null
     private var flirtTopBtn: Button? = null
     private var emojiTopBtn: Button? = null
     private var clipTopBtn: Button? = null
@@ -150,6 +178,7 @@ class KeyboardService : InputMethodService() {
     private var voiceStatusText: TextView? = null
     private var voicePartialText: TextView? = null
     private var voiceLatestPartial: String = ""
+    private var voiceDoneFallbackRunnable: Runnable? = null
     private var longPressRunnable: Runnable? = null
     private var keyPopup: PopupWindow? = null
     private var popupRowView: LinearLayout? = null
@@ -169,6 +198,10 @@ class KeyboardService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         palette = ThemeColors.resolvePalette(this)
+        lastOrientation = resources.configuration.orientation
+        lastScreenWidthDp = resources.configuration.screenWidthDp
+        lastScreenHeightDp = resources.configuration.screenHeightDp
+        lastFontScale = resources.configuration.fontScale
         quickPhrases = QuickPhrases.load(this)
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         keyHeightMode = prefs.getString("key_height", "normal") ?: "normal"
@@ -182,6 +215,7 @@ class KeyboardService : InputMethodService() {
         loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
         loadRecentSymbols(prefs.getString("recent_symbols", "").orEmpty())
         loadPinnedClipboard()
+        loadClipboardHistory()
         EnglishDict.loadUserWords(this)
         inputLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
@@ -201,6 +235,10 @@ class KeyboardService : InputMethodService() {
             mainHandler.post {
                 updateTopBarButtons()
                 if (panelMode == PanelMode.FLIRT && ::keysArea.isInitialized) {
+                    if (ScreenReplyBus.latestReplies.isNotEmpty() || ScreenReplyBus.busy) {
+                        flirtTab = FlirtTab.REPLY
+                        flirtCollapsed = false
+                    }
                     switchPanel(PanelMode.FLIRT)
                 }
             }
@@ -282,13 +320,94 @@ class KeyboardService : InputMethodService() {
             .apply()
     }
 
-    private fun maybeTraditional(text: String): String =
+    internal fun maybeTraditional(text: String): String =
         if (traditionalMode) TradConverter.toTraditional(text) else text
 
     internal fun queryPinyinCandidates(raw: String, limit: Int = 20): List<Candidate> = when {
         t9Mode && !englishMode -> engine.t9CandidatesWithSpan(raw, t9LockedSyl, limit)
         shuangpinScheme != ShuangpinScheme.NONE && !englishMode -> engine.shuangpinCandidatesWithSpan(shuangpinScheme, raw, limit)
         else -> engine.candidatesWithSpan(raw, limit)
+    }
+
+    private fun currentEditorCursorPos(): Int {
+        if (editorSelStart >= 0 && editorSelEnd >= 0) return minOf(editorSelStart, editorSelEnd)
+        return try {
+            currentInputConnection?.getExtractedText(ExtractedTextRequest(), 0)?.selectionStart ?: -1
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    internal fun pushUndoDeleted(text: String, cursorPos: Int = currentEditorCursorPos()) {
+        if (text.isEmpty()) return
+        undoStack.addFirst(UndoEntry(text, cursorPos))
+        while (undoStack.size > 5) undoStack.removeLast()
+    }
+
+    internal fun peekUndoDeleted(): String = undoStack.firstOrNull()?.text.orEmpty()
+
+    private fun restoreTopUndo() {
+        if (undoStack.isEmpty()) return
+        val entry = undoStack.removeFirst()
+        if (entry.text.isEmpty()) return
+        val ic = currentInputConnection
+        if (ic != null && entry.cursorPos >= 0) {
+            val totalLen = try {
+                ic.getExtractedText(ExtractedTextRequest(), 0)?.text?.length ?: -1
+            } catch (_: Throwable) {
+                -1
+            }
+            if (totalLen >= 0 && entry.cursorPos <= totalLen) {
+                try {
+                    ic.setSelection(entry.cursorPos, entry.cursorPos)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        commitTextAndClear(entry.text, trackPrediction = false, preserveUndo = true)
+    }
+
+    internal fun undoStackSize(): Int = undoStack.size
+
+    internal fun clearUndoStack() {
+        undoStack.clear()
+    }
+
+    private fun cancelSpaceVoice() {
+        spaceVoiceRunnable?.let { mainHandler.removeCallbacks(it) }
+        spaceVoiceRunnable = null
+    }
+
+    internal fun cancelActiveAiRequest() {
+        aiRequestSeq.incrementAndGet()
+        activeAiCancelTag?.let { AiClient.cancelRequest(it) }
+        activeAiCancelTag = null
+        aiBusy = false
+        aiBusyTab = null
+    }
+
+    private fun loadClipboardHistory() {
+        clipboardHistory.clear()
+        val raw = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .getString("clipboard_history_json", null) ?: return
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty() && s !in clipboardHistory) clipboardHistory.addLast(s)
+                if (clipboardHistory.size >= 30) break
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    internal fun saveClipboardHistory() {
+        val arr = JSONArray()
+        for (s in clipboardHistory.take(30)) arr.put(s)
+        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString("clipboard_history_json", arr.toString())
+            .apply()
     }
 
     private fun loadPinnedClipboard() {
@@ -337,9 +456,10 @@ class KeyboardService : InputMethodService() {
         if (cleaned.isEmpty()) return
         clipboardHistory.remove(cleaned)
         clipboardHistory.addFirst(cleaned)
-        while (clipboardHistory.size > 20) {
+        while (clipboardHistory.size > 30) {
             clipboardHistory.removeLast()
         }
+        saveClipboardHistory()
         val otp = extractOtpCode(cleaned)
         if (otp != null) {
             pendingOtpCode = otp
@@ -354,8 +474,16 @@ class KeyboardService : InputMethodService() {
 
     internal fun captureCurrentClipboard(): String {
         if (isPasswordField) return ""
-        val text = readClipboard()
-        if (text.isNotBlank()) recordClipboardText(text)
+        val text = readClipboard().trim()
+        if (text.isNotEmpty()) {
+            recordClipboardText(text)
+            // 当系统剪贴板出现新内容（或尚未有上下文）时自动同步到 lastContext；
+            // 若用户刚从剪贴板历史手动点「撩」选中了某条旧记录，而剪贴板未变，则保留手动选择
+            if (text != lastClipSnapshot || lastContext.isEmpty()) {
+                lastClipSnapshot = text
+                lastContext = text
+            }
+        }
         return text
     }
 
@@ -482,13 +610,15 @@ class KeyboardService : InputMethodService() {
 
     internal fun dp(v: Int) = (resources.displayMetrics.density * v).toInt()
 
-    private fun keyH(): Int = dp(
-        when (keyHeightMode) {
-            "compact" -> 42
-            "tall" -> 52
-            else -> 46
+    private fun keyH(): Int {
+        val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val baseDp = when (keyHeightMode) {
+            "compact" -> if (isLand) 33 else 42
+            "tall" -> if (isLand) 40 else 52
+            else -> if (isLand) 36 else 46
         }
-    )
+        return dp(baseDp)
+    }
 
     internal fun makeKeyBg(normalColor: Int, pressedColor: Int): StateListDrawable {
         val radius = dp(6).toFloat()
@@ -509,7 +639,7 @@ class KeyboardService : InputMethodService() {
     internal fun openImagePicker() {
         val liveCfg = AiClient.loadConfig(this)
         if (!liveCfg.isConfigured()) {
-            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写支持视觉的模型与 Key", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写支持视觉的模型与服务器", Toast.LENGTH_LONG).show()
             return
         }
         if (ScreenReplyBus.busy) {
@@ -534,7 +664,7 @@ class KeyboardService : InputMethodService() {
     internal fun openScreenCapture() {
         val liveCfg = AiClient.loadConfig(this)
         if (!liveCfg.isConfigured()) {
-            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写支持视觉的模型与 Key", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "请先点右上角 ⚙️ 设置填写支持视觉的模型与服务器", Toast.LENGTH_LONG).show()
             return
         }
         if (ScreenReplyBus.busy) {
@@ -595,8 +725,10 @@ class KeyboardService : InputMethodService() {
             ic.commitText(newText, 1)
         }
         selectedPrefix.clear()
+        selectedPrefixSimp.clear()
         composing.clear()
         sessionPinyin.clear()
+        sessionDirty = false
         lastCommitted = newText
         updateCandidates()
     }
@@ -672,6 +804,8 @@ class KeyboardService : InputMethodService() {
         var downRawX = 0f
         var lastSwipeX = 0f
         var swiped = false
+        var repeated = false
+        var deletedOnDown = false
         val swipeBuffer = StringBuilder()
 
         setOnTouchListener { v, event ->
@@ -681,12 +815,20 @@ class KeyboardService : InputMethodService() {
                     downRawX = event.rawX
                     lastSwipeX = event.rawX
                     swiped = false
+                    repeated = false
                     swipeBuffer.clear()
-                    performBackspace()
+                    // 组合态禁用左滑删词，按下立即退格；空闲态延后到 UP / 长按连删 / 左滑触发，避免纯左滑多删 1 字
+                    if (hasComposing()) {
+                        deletedOnDown = true
+                        performBackspace()
+                    } else {
+                        deletedOnDown = false
+                    }
                     stopBackspaceRepeat()
                     val r = object : Runnable {
                         override fun run() {
                             if (swiped) return
+                            repeated = true
                             performBackspace()
                             mainHandler.postDelayed(this, 65L)
                         }
@@ -696,7 +838,7 @@ class KeyboardService : InputMethodService() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!hasComposing()) {
+                    if (!hasComposing() && !repeated) {
                         val movedLeft = downRawX - event.rawX
                         if (!swiped && movedLeft > dp(24)) {
                             swiped = true
@@ -715,11 +857,22 @@ class KeyboardService : InputMethodService() {
                     }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     v.isPressed = false
                     stopBackspaceRepeat()
                     if (swiped && swipeBuffer.isNotEmpty()) {
-                        lastDeletedText = swipeBuffer.toString()
+                        pushUndoDeleted(swipeBuffer.toString(), currentEditorCursorPos())
+                        updateCandidates()
+                    } else if (!swiped && !repeated && !deletedOnDown) {
+                        performBackspace()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    stopBackspaceRepeat()
+                    if (swiped && swipeBuffer.isNotEmpty()) {
+                        pushUndoDeleted(swipeBuffer.toString(), currentEditorCursorPos())
                         updateCandidates()
                     }
                     true
@@ -782,23 +935,29 @@ class KeyboardService : InputMethodService() {
 
     internal fun hasComposing(): Boolean = composing.isNotEmpty() || selectedPrefix.isNotEmpty()
 
+    /** 返回光标在当前组合串（selectedPrefix + composing）中的相对偏移；若不可用则返回末尾。 */
+    private fun composingCursorOffset(): Int {
+        val total = selectedPrefix.length + composing.length
+        return if (
+            !strokeMode &&
+            editorCandStart >= 0 &&
+            editorCandEnd >= editorCandStart &&
+            editorCandEnd - editorCandStart == total &&
+            editorSelStart == editorSelEnd &&
+            editorSelStart in editorCandStart..editorCandEnd
+        ) {
+            editorSelStart - editorCandStart
+        } else {
+            total
+        }
+    }
+
     private fun performBackspace() {
         when {
             composing.isNotEmpty() -> {
                 // 优先按 onUpdateSelection 追踪的组合区相对光标位置删除（如 che|shi 删 e），默认删末尾
                 val total = selectedPrefix.length + composing.length
-                val relCursor = if (
-                    !strokeMode &&
-                    editorCandStart >= 0 &&
-                    editorCandEnd >= editorCandStart &&
-                    editorCandEnd - editorCandStart == total &&
-                    editorSelStart == editorSelEnd &&
-                    editorSelStart in editorCandStart..editorCandEnd
-                ) {
-                    editorSelStart - editorCandStart
-                } else {
-                    total
-                }
+                val relCursor = composingCursorOffset()
                 if (relCursor == 0) {
                     // 光标位于组合串最前：删除组合串之前的正文字符
                     sendKeyDownUp(KeyEvent.KEYCODE_DEL)
@@ -807,14 +966,21 @@ class KeyboardService : InputMethodService() {
                 val delIdx = relCursor - 1
                 if (delIdx < selectedPrefix.length) {
                     selectedPrefix.deleteCharAt(delIdx)
-                    if (selectedPrefix.isEmpty()) sessionPinyin.clear()
+                    if (delIdx < selectedPrefixSimp.length) selectedPrefixSimp.deleteCharAt(delIdx)
+                    sessionDirty = true
+                    if (selectedPrefix.isEmpty()) {
+                        selectedPrefixSimp.clear()
+                        sessionPinyin.clear()
+                    }
                 } else {
                     val compIdx = delIdx - selectedPrefix.length
                     composing.deleteCharAt(compIdx)
-                    if (selectedPrefix.isEmpty() && compIdx < sessionPinyin.length) {
+                    if (selectedPrefix.isEmpty() && !sessionDirty && compIdx < sessionPinyin.length) {
                         sessionPinyin.deleteCharAt(compIdx)
-                    } else if (compIdx == composing.length && sessionPinyin.isNotEmpty()) {
+                    } else if (!sessionDirty && compIdx == composing.length && sessionPinyin.isNotEmpty()) {
                         sessionPinyin.deleteCharAt(sessionPinyin.length - 1)
+                    } else {
+                        sessionDirty = true
                     }
                 }
                 if (t9LockedSyl.isNotEmpty() && composing.length < t9LockedSyl.length) {
@@ -831,13 +997,27 @@ class KeyboardService : InputMethodService() {
                 }
                 updateT9SideBar()
                 updateCandidates()
+                if (panelMode == PanelMode.CANDIDATES) {
+                    if (hasComposing()) refreshExpandedCandidates?.invoke() else switchPanel(PanelMode.KEYBOARD)
+                }
             }
             selectedPrefix.isNotEmpty() -> {
                 selectedPrefix.deleteCharAt(selectedPrefix.length - 1)
-                if (selectedPrefix.isEmpty()) sessionPinyin.clear()
+                if (selectedPrefixSimp.isNotEmpty()) {
+                    selectedPrefixSimp.deleteCharAt(selectedPrefixSimp.length - 1)
+                }
+                sessionDirty = true
+                if (selectedPrefix.isEmpty()) {
+                    selectedPrefixSimp.clear()
+                    sessionPinyin.clear()
+                    sessionDirty = false
+                }
                 syncComposingToEditor()
                 updateT9SideBar()
                 updateCandidates()
+                if (panelMode == PanelMode.CANDIDATES) {
+                    if (hasComposing()) refreshExpandedCandidates?.invoke() else switchPanel(PanelMode.KEYBOARD)
+                }
             }
             else -> {
                 cancelMultiTap(commit = false)
@@ -868,14 +1048,15 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun handleEnter() {
+        cancelMultiTap(commit = true)
         if (hasComposing()) {
             // 未选汉字时按回车：直接上屏拼音原文
             commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
             return
         }
-        if (lastCommitted.isNotEmpty() || lastDeletedText.isNotEmpty()) {
+        if (lastCommitted.isNotEmpty() || undoStack.isNotEmpty()) {
             lastCommitted = ""
-            lastDeletedText = ""
+            clearUndoStack()
             updateCandidates()
         }
         val ic = currentInputConnection ?: return
@@ -1216,7 +1397,7 @@ class KeyboardService : InputMethodService() {
             onSwipeUp = if (hint.isNotEmpty()) {
                 {
                     try {
-                        if (composing.isNotEmpty()) commitPinyin()
+                        if (hasComposing()) commitPinyin()
                         commitSmartPunctOrText(hint)
                         if (shiftState == ShiftState.ONCE) {
                             shiftState = ShiftState.OFF
@@ -1241,7 +1422,7 @@ class KeyboardService : InputMethodService() {
             },
             onLongPressChosen = { chosen ->
                 try {
-                    if (composing.isNotEmpty()) commitPinyin()
+                    if (hasComposing()) commitPinyin()
                     commitSmartPunctOrText(chosen)
                     if (shiftState == ShiftState.ONCE) {
                         shiftState = ShiftState.OFF
@@ -1316,8 +1497,15 @@ class KeyboardService : InputMethodService() {
         val keepComposing = (target == PanelMode.CANDIDATES) ||
             (panelMode == PanelMode.CANDIDATES && target == PanelMode.KEYBOARD)
         if (!keepComposing && hasComposing()) commitPinyin()
-        if (target != PanelMode.VOICE) stopVoiceRecognition()
+        if (target != PanelMode.VOICE) {
+            stopVoiceRecognition()
+            voiceStatusText = null
+            voicePartialText = null
+        }
+        if (target != PanelMode.EDIT) editSelecting = false
+        if (target != PanelMode.CANDIDATES) refreshExpandedCandidates = null
         stopBackspaceRepeat()
+        cancelSpaceVoice()
         cancelLongPress()
         dismissKeyPopup()
         val targetHeight = keysArea.height.takeIf { it >= dp(160) } ?: dp(216)
@@ -1325,10 +1513,13 @@ class KeyboardService : InputMethodService() {
         when (target) {
             PanelMode.KEYBOARD -> buildKeyboard()
             PanelMode.FLIRT -> {
-                if (lastContext.isEmpty()) lastContext = captureCurrentClipboard()
-                else captureCurrentClipboard()
+                captureCurrentClipboard()
                 if (ScreenReplyBus.busy || ScreenReplyBus.unread || ScreenReplyBus.autoOpenFlirt) {
                     flirtTab = FlirtTab.REPLY
+                }
+                if (flirtTab == FlirtTab.REPLY && !ScreenReplyBus.busy) {
+                    ScreenReplyBus.unread = false
+                    ScreenReplyBus.autoOpenFlirt = false
                 }
                 keysArea.removeAllViews()
                 keysArea.addView(buildFlirtPanel(targetHeight))
@@ -1384,7 +1575,13 @@ class KeyboardService : InputMethodService() {
         beginSpeechListening()
     }
 
+    private fun cancelVoiceDoneFallback() {
+        voiceDoneFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        voiceDoneFallbackRunnable = null
+    }
+
     private fun stopVoiceRecognition() {
+        cancelVoiceDoneFallback()
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
@@ -1417,6 +1614,18 @@ class KeyboardService : InputMethodService() {
             }
 
             override fun onError(error: Int) {
+                cancelVoiceDoneFallback()
+                val partial = voiceLatestPartial.trim()
+                if (partial.isNotEmpty() && error in listOf(
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    )
+                ) {
+                    stopVoiceRecognition()
+                    commitTextAndClear(partial, trackPrediction = false)
+                    switchPanel(PanelMode.KEYBOARD)
+                    return
+                }
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH -> "未识别到语音，请重试"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "说话超时，请重试"
@@ -1429,6 +1638,7 @@ class KeyboardService : InputMethodService() {
             }
 
             override fun onResults(results: Bundle?) {
+                cancelVoiceDoneFallback()
                 val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val finalText = list?.firstOrNull()?.trim().orEmpty().ifEmpty { voiceLatestPartial.trim() }
                 stopVoiceRecognition()
@@ -1542,16 +1752,32 @@ class KeyboardService : InputMethodService() {
             setOnClickListener {
                 val sr = speechRecognizer
                 if (sr != null) {
+                    voiceStatusText?.text = "⏳ 正在整理最终结果…"
                     try {
                         sr.stopListening()
                     } catch (_: Throwable) {
                     }
-                }
-                if (voiceLatestPartial.isNotEmpty()) {
+                    // 等待语音引擎返回带标点/纠错的 onResults；若 900ms 内未返回则兜底上屏 partial
+                    cancelVoiceDoneFallback()
+                    val fallback = Runnable {
+                        val partial = voiceLatestPartial.trim()
+                        if (partial.isNotEmpty()) {
+                            stopVoiceRecognition()
+                            commitTextAndClear(partial, trackPrediction = false)
+                            switchPanel(PanelMode.KEYBOARD)
+                        } else if (panelMode == PanelMode.VOICE) {
+                            voiceStatusText?.text = "⚠️ 未识别到内容，请点「重说」"
+                        }
+                    }
+                    voiceDoneFallbackRunnable = fallback
+                    mainHandler.postDelayed(fallback, 900L)
+                } else if (voiceLatestPartial.isNotEmpty()) {
                     val text = voiceLatestPartial.trim()
                     stopVoiceRecognition()
                     commitTextAndClear(text, trackPrediction = false)
                     switchPanel(PanelMode.KEYBOARD)
+                } else {
+                    Toast.makeText(this@KeyboardService, "暂未识别到内容，请先说话或点「重说」", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -1580,13 +1806,15 @@ class KeyboardService : InputMethodService() {
             previewLabel = primary,
             optionsProvider = { listOf(alt, primary) },
             onTap = {
-                if (composing.isNotEmpty()) commitPinyin()
+                cancelMultiTap(commit = true)
+                if (hasComposing()) commitPinyin()
                 val out = if (primary == "。" && isAfterDigit()) "." else primary
-                currentInputConnection?.commitText(out, 1)
+                commitTextAndClear(out, trackPrediction = false)
             },
             onLongPressChosen = { chosen ->
-                if (composing.isNotEmpty()) commitPinyin()
-                currentInputConnection?.commitText(chosen, 1)
+                cancelMultiTap(commit = true)
+                if (hasComposing()) commitPinyin()
+                commitTextAndClear(chosen, trackPrediction = false)
             }
         )
         return btn
@@ -1612,12 +1840,6 @@ class KeyboardService : InputMethodService() {
         var lastCursorX = 0f
         var draggingCursor = false
         var voiceTriggered = false
-        var spaceVoiceRunnable: Runnable? = null
-
-        fun cancelSpaceVoice() {
-            spaceVoiceRunnable?.let { mainHandler.removeCallbacks(it) }
-            spaceVoiceRunnable = null
-        }
 
         btn.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -1717,7 +1939,7 @@ class KeyboardService : InputMethodService() {
         switchInputLayout(if (t9Mode) InputLayout.QWERTY else InputLayout.T9)
     }
 
-    private fun cancelMultiTap(commit: Boolean) {
+    private fun cancelMultiTap(commit: Boolean, rebuildOnShiftReset: Boolean = true) {
         multiTapRunnable?.let { mainHandler.removeCallbacks(it) }
         multiTapRunnable = null
         if (multiTapDigit != '\u0000') {
@@ -1725,7 +1947,7 @@ class KeyboardService : InputMethodService() {
                 currentInputConnection?.finishComposingText()
                 if (shiftState == ShiftState.ONCE) {
                     shiftState = ShiftState.OFF
-                    buildKeyboard()
+                    if (rebuildOnShiftReset) buildKeyboard()
                 }
             }
             multiTapDigit = '\u0000'
@@ -1778,7 +2000,7 @@ class KeyboardService : InputMethodService() {
     private fun t9KeyView(digit: Char, letters: String): View {
         val displayLetters = when {
             digit == '1' -> if (englishMode) "@#/" else "，。？"
-            shiftState != ShiftState.OFF -> letters.uppercase()
+            englishMode && shiftState == ShiftState.OFF -> letters.lowercase()
             else -> letters.uppercase()
         }
         val container = FrameLayout(this).apply {
@@ -1840,6 +2062,11 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun updateT9SideBar() {
+        t9ClearOrBangBtn?.text = when {
+            hasComposing() -> "重输"
+            englishMode -> "!"
+            else -> "！"
+        }
         val side = t9SideBar ?: return
         side.removeAllViews()
         if (!t9Mode || englishMode || composing.isEmpty()) {
@@ -1966,10 +2193,10 @@ class KeyboardService : InputMethodService() {
         })
 
         val clearOrBang = keyButton(
-            label = "重输",
+            label = if (hasComposing()) "重输" else if (englishMode) "!" else "！",
             w = 0,
             isFunc = true,
-            textSp = 13f
+            textSp = if (hasComposing()) 13f else 17f
         ).apply {
             layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
@@ -1980,7 +2207,9 @@ class KeyboardService : InputMethodService() {
                 if (hasComposing()) {
                     composing.clear()
                     selectedPrefix.clear()
+                    selectedPrefixSimp.clear()
                     sessionPinyin.clear()
+                    sessionDirty = false
                     t9LockedSyl = ""
                     syncComposingToEditor()
                     updateT9SideBar()
@@ -1990,6 +2219,7 @@ class KeyboardService : InputMethodService() {
                 }
             }
         }
+        t9ClearOrBangBtn = clearOrBang
         rightCol.addView(clearOrBang)
 
         if (englishMode) {
@@ -2369,10 +2599,12 @@ class KeyboardService : InputMethodService() {
 
     private fun buildKeyboard() {
         stopBackspaceRepeat()
+        cancelSpaceVoice()
         cancelLongPress()
-        cancelMultiTap(commit = true)
+        cancelMultiTap(commit = true, rebuildOnShiftReset = false)
         dismissKeyPopup()
         t9SideBar = null
+        t9ClearOrBangBtn = null
         keysArea.removeAllViews()
 
         if (numberMode && !symbolMode) {
@@ -2388,8 +2620,8 @@ class KeyboardService : InputMethodService() {
         }
 
         if (!numberMode && !symbolMode && !t9Mode && splitMode) {
+            // 拆分键盘为双拇指全宽布局，与单手模式互斥，不套单手容器
             buildSplitKeyboard()
-            applyOneHandWrapper()
             return
         }
 
@@ -2418,7 +2650,7 @@ class KeyboardService : InputMethodService() {
                             background = makeKeyBg(palette.lockedBg, palette.lockedPressed)
                         }
                         setOnClickListener {
-                            if (composing.isNotEmpty()) commitPinyin()
+                            if (hasComposing()) commitPinyin()
                             val now = System.currentTimeMillis()
                             shiftState = when (shiftState) {
                                 ShiftState.OFF -> {
@@ -2448,12 +2680,47 @@ class KeyboardService : InputMethodService() {
                 keysArea.addView(r, LinearLayout.LayoutParams(-1, -2))
             }
         } else {
-            // 符号模式顶部显示「最近使用」符号快捷条
-            if (symbolMode && recentSymbols.isNotEmpty()) {
+            // 符号模式顶部：中符 / 英符分页切换 + 最近使用符号快捷条
+            val topSymBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(-1, dp(32)).apply {
+                    setMargins(dp(2), dp(1), dp(2), dp(2))
+                }
+            }
+            fun symTabBtn(title: String, pageIdx: Int): Button = Button(this).apply {
+                val active = (symbolPage == pageIdx)
+                text = title
+                isAllCaps = false
+                textSize = 12f
+                includeFontPadding = false
+                setTextColor(if (active) palette.textGold else palette.textHint)
+                background = if (active) {
+                    makeKeyBg(palette.activeBg, palette.activePressed)
+                } else {
+                    makeKeyBg(palette.funcBg, palette.funcPressed)
+                }
+                setPadding(dp(8), 0, dp(8), 0)
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(-2, dp(28)).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                }
+                setOnClickListener {
+                    vibrate(this)
+                    if (symbolPage != pageIdx) {
+                        symbolPage = pageIdx
+                        buildKeyboard()
+                    }
+                }
+            }
+            topSymBar.addView(symTabBtn("中符", 0))
+            topSymBar.addView(symTabBtn("英符", 1))
+            if (recentSymbols.isNotEmpty()) {
                 val recentScroll = HorizontalScrollView(this).apply {
                     isHorizontalScrollBarEnabled = false
-                    layoutParams = LinearLayout.LayoutParams(-1, dp(32)).apply {
-                        setMargins(dp(2), dp(1), dp(2), dp(2))
+                    layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply {
+                        setMargins(dp(4), 0, 0, 0)
                     }
                 }
                 val recentRow = LinearLayout(this).apply {
@@ -2464,7 +2731,7 @@ class KeyboardService : InputMethodService() {
                     text = "🕒"
                     textSize = 12f
                     setTextColor(palette.textHint)
-                    setPadding(dp(4), 0, dp(4), 0)
+                    setPadding(dp(2), 0, dp(4), 0)
                 })
                 for (sym in recentSymbols) {
                     recentRow.addView(Button(this).apply {
@@ -2487,20 +2754,22 @@ class KeyboardService : InputMethodService() {
                     })
                 }
                 recentScroll.addView(recentRow)
-                keysArea.addView(recentScroll)
+                topSymBar.addView(recentScroll)
             }
-            // 数字/符号统一 3 行主键盘布局，每行不超过 10 个键，避免挤压和裁切
-            val rows: List<List<String>> = if (numberMode) {
+            keysArea.addView(topSymBar)
+
+            // 符号分页：Page 0 中文常用符号；Page 1 完整英文/编程符号（含 = [] {} \ | < > ^ ` ~ @ # _ 等）
+            val rows: List<List<String>> = if (symbolPage == 1) {
                 listOf(
-                    "1234567890".map { it.toString() },
-                    "-/:;()@#_".map { it.toString() },
-                    ".,!?\\*+".map { it.toString() }
+                    "!@#\$%^&*()".map { it.toString() },
+                    "-_=+[]{}\\|".map { it.toString() },
+                    ":;\"'<>/`?~".map { it.toString() }
                 )
             } else {
                 listOf(
                     "，。、？！：；《》～".map { it.toString() },
-                    "（）—…·‘’“”'".map { it.toString() },
-                    ".,!?\"$&*".map { it.toString() }
+                    "（）【】「」“”—…·".map { it.toString() },
+                    "‘’￥@#&*+-".map { it.toString() }
                 )
             }
 
@@ -2534,8 +2803,9 @@ class KeyboardService : InputMethodService() {
             textColor = if (symbolMode) palette.textGold else palette.textPrimary
         ).apply {
             setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
+                if (hasComposing()) commitPinyin()
                 symbolMode = !symbolMode
+                if (symbolMode) symbolPage = if (englishMode) 1 else 0
                 numberMode = false
                 buildKeyboard()
             }
@@ -2551,7 +2821,7 @@ class KeyboardService : InputMethodService() {
             textColor = if (numberMode) palette.textGold else palette.textPrimary
         ).apply {
             setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
+                if (hasComposing()) commitPinyin()
                 numberMode = !numberMode
                 symbolMode = false
                 buildKeyboard()
@@ -2586,7 +2856,7 @@ class KeyboardService : InputMethodService() {
             textColor = if (englishMode) palette.textAccent else palette.textPrimary
         ).apply {
             setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
+                if (hasComposing()) commitPinyin()
                 englishMode = !englishMode
                 if (!englishMode) shiftState = ShiftState.OFF
                 symbolMode = false
@@ -2640,7 +2910,7 @@ class KeyboardService : InputMethodService() {
         ).apply {
             if (shiftState == ShiftState.LOCKED) background = makeKeyBg(palette.lockedBg, palette.lockedPressed)
             setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
+                if (hasComposing()) commitPinyin()
                 val now = System.currentTimeMillis()
                 shiftState = when (shiftState) {
                     ShiftState.OFF -> { lastShiftTapTime = now; ShiftState.ONCE }
@@ -2683,8 +2953,9 @@ class KeyboardService : InputMethodService() {
             textColor = if (symbolMode) palette.textGold else palette.textPrimary
         ).apply {
             setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
+                if (hasComposing()) commitPinyin()
                 symbolMode = !symbolMode
+                if (symbolMode) symbolPage = if (englishMode) 1 else 0
                 numberMode = false
                 buildKeyboard()
             }
@@ -2694,7 +2965,7 @@ class KeyboardService : InputMethodService() {
             textColor = if (numberMode) palette.textGold else palette.textPrimary
         ).apply {
             setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
+                if (hasComposing()) commitPinyin()
                 numberMode = !numberMode
                 symbolMode = false
                 buildKeyboard()
@@ -2709,7 +2980,7 @@ class KeyboardService : InputMethodService() {
             textColor = if (englishMode) palette.textAccent else palette.textPrimary
         ).apply {
             setOnClickListener {
-                if (composing.isNotEmpty()) commitPinyin()
+                if (hasComposing()) commitPinyin()
                 englishMode = !englishMode
                 if (!englishMode) shiftState = ShiftState.OFF
                 symbolMode = false
@@ -2736,9 +3007,11 @@ class KeyboardService : InputMethodService() {
 
     internal fun maybeAutoCapEnglish() {
         if (!englishMode || isPasswordField || numberMode || symbolMode || shiftState != ShiftState.OFF) return
-        val before = currentInputConnection?.getTextBeforeCursor(3, 0)?.toString().orEmpty()
-        if (before.isEmpty() || before.endsWith("\n") ||
-            before.endsWith(". ") || before.endsWith("! ") || before.endsWith("? ")
+        val before = currentInputConnection?.getTextBeforeCursor(6, 0)?.toString().orEmpty()
+        if (before.isEmpty() ||
+            before.endsWith("\n") ||
+            before.endsWith("。") || before.endsWith("！") || before.endsWith("？") ||
+            Regex("[.!?。！？]\\s+$").containsMatchIn(before)
         ) {
             shiftState = ShiftState.ONCE
             if (::keysArea.isInitialized && panelMode == PanelMode.KEYBOARD) {
@@ -2765,8 +3038,24 @@ class KeyboardService : InputMethodService() {
         if (!isPasswordField) recordRecentSymbol(normalized)
         val pair = if (!isPasswordField) pairedPunct[normalized] else null
         if (pair != null) {
+            val ic = currentInputConnection
+            val posBefore = when {
+                editorSelStart >= 0 && editorSelEnd >= 0 -> minOf(editorSelStart, editorSelEnd)
+                else -> ic?.getExtractedText(ExtractedTextRequest(), 0)?.selectionStart ?: -1
+            }
             commitTextAndClear(pair, trackPrediction = false)
-            sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
+            // 优先通过 setSelection 将光标置入成对标点中间，兼容 WebView/Compose；失败时回落方向键
+            if (ic != null && posBefore >= 0) {
+                val targetPos = posBefore + 1
+                val moved = try {
+                    ic.setSelection(targetPos, targetPos)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!moved) sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
+            } else {
+                sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
+            }
         } else {
             commitTextAndClear(normalized, trackPrediction = false)
         }
@@ -2781,6 +3070,7 @@ class KeyboardService : InputMethodService() {
                 switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
             }
             "空格" -> {
+                cancelMultiTap(commit = true)
                 if (hasComposing()) {
                     if (isEnglishComposingMode()) {
                         val raw = composing.toString()
@@ -2795,7 +3085,7 @@ class KeyboardService : InputMethodService() {
                 } else {
                     val now = System.currentTimeMillis()
                     lastCommitted = ""
-                    lastDeletedText = ""
+                    clearUndoStack()
                     val ic = currentInputConnection
                     val before = ic?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
                     if (englishMode && !isPasswordField && now - lastSpaceTapTime <= 400L &&
@@ -2821,10 +3111,23 @@ class KeyboardService : InputMethodService() {
                 val ch = label[0]
                 val isAsciiLetter = label.length == 1 && (ch in 'a'..'z' || ch in 'A'..'Z')
                 if (isAsciiLetter && isEnglishComposingMode()) {
-                    lastDeletedText = ""
+                    clearUndoStack()
                     val outCh = if (shiftState != ShiftState.OFF) ch.uppercaseChar() else ch.lowercaseChar()
-                    composing.append(outCh)
-                    syncComposingToEditor()
+                    val total = selectedPrefix.length + composing.length
+                    val relCursor = composingCursorOffset()
+                    if (relCursor in selectedPrefix.length until total && editorCandStart >= 0) {
+                        val compIdx = relCursor - selectedPrefix.length
+                        composing.insert(compIdx, outCh)
+                        syncComposingToEditor()
+                        val newPos = editorCandStart + relCursor + 1
+                        currentInputConnection?.setSelection(newPos, newPos)
+                        editorSelStart = newPos
+                        editorSelEnd = newPos
+                        editorCandEnd = editorCandStart + selectedPrefix.length + composing.length
+                    } else {
+                        composing.append(outCh)
+                        syncComposingToEditor()
+                    }
                     updateCandidates()
                     if (shiftState == ShiftState.ONCE) {
                         shiftState = ShiftState.OFF
@@ -2841,11 +3144,29 @@ class KeyboardService : InputMethodService() {
                     if (hasComposing()) commitPinyin()
                     commitSmartPunctOrText(label)
                 } else {
-                    lastDeletedText = ""
+                    clearUndoStack()
                     val lower = ch.lowercaseChar()
-                    composing.append(lower)
-                    sessionPinyin.append(lower)
-                    syncComposingToEditor()
+                    val total = selectedPrefix.length + composing.length
+                    val relCursor = composingCursorOffset()
+                    if (relCursor in selectedPrefix.length until total && editorCandStart >= 0) {
+                        val compIdx = relCursor - selectedPrefix.length
+                        composing.insert(compIdx, lower)
+                        if (selectedPrefix.isEmpty() && !sessionDirty && compIdx <= sessionPinyin.length) {
+                            sessionPinyin.insert(compIdx, lower)
+                        } else {
+                            sessionDirty = true
+                        }
+                        syncComposingToEditor()
+                        val newPos = editorCandStart + relCursor + 1
+                        currentInputConnection?.setSelection(newPos, newPos)
+                        editorSelStart = newPos
+                        editorSelEnd = newPos
+                        editorCandEnd = editorCandStart + selectedPrefix.length + composing.length
+                    } else {
+                        composing.append(lower)
+                        if (!sessionDirty) sessionPinyin.append(lower)
+                        syncComposingToEditor()
+                    }
                     updateCandidates()
                 }
             }
@@ -2865,15 +3186,23 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    internal fun commitTextAndClear(text: String, trackPrediction: Boolean = false) {
+    internal fun commitTextAndClear(
+        text: String,
+        trackPrediction: Boolean = false,
+        predictionKey: String = text,
+        preserveUndo: Boolean = false
+    ) {
         currentInputConnection?.commitText(text, 1)
         selectedPrefix.clear()
+        selectedPrefixSimp.clear()
         composing.clear()
         sessionPinyin.clear()
+        sessionDirty = false
         t9LockedSyl = ""
-        lastDeletedText = ""
-        lastCommitted = if (trackPrediction && !isPasswordField) text else ""
+        if (!preserveUndo) clearUndoStack()
+        lastCommitted = if (trackPrediction && !isPasswordField) predictionKey else ""
         if (panelMode == PanelMode.CANDIDATES) {
+            refreshExpandedCandidates = null
             panelMode = PanelMode.KEYBOARD
             buildKeyboard()
         } else {
@@ -2888,20 +3217,40 @@ class KeyboardService : InputMethodService() {
         val outText = maybeTraditional(cand.text)
         if (consumed >= curPy.length) {
             val finalText = selectedPrefix.toString() + outText
+            val finalSimp = selectedPrefixSimp.toString() + cand.text
             if (!isPasswordField) {
                 if (t9Mode && !englishMode) {
-                    val fullDigits = sessionPinyin.toString().ifEmpty { curPy }
-                    engine.recordT9Selection(fullDigits, cand.text, lastCommitted)
-                } else {
-                    val fullPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
-                        engine.decodeShuangpin(shuangpinScheme, sessionPinyin.toString().ifEmpty { curPy }).replace("'", "")
-                    } else {
-                        sessionPinyin.toString().ifEmpty { curPy }.replace("'", "")
+                    if (selectedPrefixSimp.isNotEmpty()) {
+                        engine.recordT9Selection(curPy, cand.text)
                     }
-                    engine.recordSelection(fullPy, cand.text, lastCommitted)
+                    if (!sessionDirty && sessionPinyin.isNotEmpty()) {
+                        engine.recordT9Selection(sessionPinyin.toString(), finalSimp, lastCommitted)
+                    } else if (selectedPrefixSimp.isEmpty()) {
+                        engine.recordT9Selection(curPy, cand.text, lastCommitted)
+                    }
+                } else {
+                    val curLearnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                        engine.decodeShuangpin(shuangpinScheme, curPy).replace("'", "")
+                    } else {
+                        curPy.replace("'", "")
+                    }
+                    if (selectedPrefixSimp.isNotEmpty()) {
+                        engine.recordSelection(curLearnPy, cand.text)
+                    }
+                    if (!sessionDirty && sessionPinyin.isNotEmpty()) {
+                        val fullPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                            engine.decodeShuangpin(shuangpinScheme, sessionPinyin.toString()).replace("'", "")
+                        } else {
+                            sessionPinyin.toString().replace("'", "")
+                        }
+                        engine.recordSelection(fullPy, finalSimp, lastCommitted)
+                    } else if (selectedPrefixSimp.isEmpty()) {
+                        engine.recordSelection(curLearnPy, cand.text, lastCommitted)
+                    }
                 }
             }
-            commitTextAndClear(finalText, trackPrediction = true)
+            // 使用简体词条 finalSimp 作为联想键，确保繁体模式下仍能命中内置联想词库
+            commitTextAndClear(finalText, trackPrediction = true, predictionKey = finalSimp)
         } else {
             val consumedPy = curPy.substring(0, consumed)
             if (!isPasswordField) {
@@ -2917,6 +3266,7 @@ class KeyboardService : InputMethodService() {
                 }
             }
             selectedPrefix.append(outText)
+            selectedPrefixSimp.append(cand.text)
             composing.delete(0, consumed)
             t9LockedSyl = ""
             syncComposingToEditor()
@@ -2934,22 +3284,28 @@ class KeyboardService : InputMethodService() {
             return
         }
         if (strokeMode) {
-            val best = strokeEngine.candidates(composing.toString()).firstOrNull()
-                ?: strokeEngine.formatStrokes(composing.toString())
-            commitTextAndClear(best, trackPrediction = true)
+            val rawBest = strokeEngine.candidates(composing.toString()).firstOrNull()
+            val outBest = if (rawBest != null) maybeTraditional(rawBest) else strokeEngine.formatStrokes(composing.toString())
+            commitTextAndClear(outBest, trackPrediction = true, predictionKey = rawBest ?: outBest)
             return
         }
         if (composing.isEmpty()) {
             val finalText = selectedPrefix.toString()
-            if (!isPasswordField) {
+            val finalSimp = selectedPrefixSimp.toString().ifEmpty { finalText }
+            if (!isPasswordField && !sessionDirty && sessionPinyin.isNotEmpty()) {
                 val full = sessionPinyin.toString()
                 if (t9Mode && !englishMode) {
-                    engine.recordT9Selection(full, finalText, lastCommitted)
-                } else if (full.isNotEmpty()) {
-                    engine.recordSelection(full, finalText, lastCommitted)
+                    engine.recordT9Selection(full, finalSimp, lastCommitted)
+                } else {
+                    val learnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                        engine.decodeShuangpin(shuangpinScheme, full).replace("'", "")
+                    } else {
+                        full.replace("'", "")
+                    }
+                    engine.recordSelection(learnPy, finalSimp, lastCommitted)
                 }
             }
-            commitTextAndClear(finalText, trackPrediction = true)
+            commitTextAndClear(finalText, trackPrediction = true, predictionKey = finalSimp)
             return
         }
         // 精确快捷短语优先上屏
@@ -2960,23 +3316,39 @@ class KeyboardService : InputMethodService() {
                 return
             }
         }
-        val best = queryPinyinCandidates(composing.toString()).firstOrNull()
-        val bestText = best?.text ?: composing.toString()
+        val curPy = composing.toString()
+        val best = queryPinyinCandidates(curPy).firstOrNull()
+        val bestText = best?.text ?: curPy
         val finalText = selectedPrefix.toString() + maybeTraditional(bestText)
+        val finalSimp = selectedPrefixSimp.toString() + bestText
         if (best != null && !isPasswordField) {
-            val rawAll = sessionPinyin.toString().ifEmpty { composing.toString() }
             if (t9Mode && !englishMode) {
-                engine.recordT9Selection(rawAll, best.text, lastCommitted)
-            } else {
-                val learnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
-                    engine.decodeShuangpin(shuangpinScheme, rawAll).replace("'", "")
-                } else {
-                    rawAll.replace("'", "")
+                if (selectedPrefixSimp.isNotEmpty()) engine.recordT9Selection(curPy, best.text)
+                if (!sessionDirty && sessionPinyin.isNotEmpty()) {
+                    engine.recordT9Selection(sessionPinyin.toString(), finalSimp, lastCommitted)
+                } else if (selectedPrefixSimp.isEmpty()) {
+                    engine.recordT9Selection(curPy, best.text, lastCommitted)
                 }
-                engine.recordSelection(learnPy, best.text, lastCommitted)
+            } else {
+                val curLearnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                    engine.decodeShuangpin(shuangpinScheme, curPy).replace("'", "")
+                } else {
+                    curPy.replace("'", "")
+                }
+                if (selectedPrefixSimp.isNotEmpty()) engine.recordSelection(curLearnPy, best.text)
+                if (!sessionDirty && sessionPinyin.isNotEmpty()) {
+                    val fullPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                        engine.decodeShuangpin(shuangpinScheme, sessionPinyin.toString()).replace("'", "")
+                    } else {
+                        sessionPinyin.toString().replace("'", "")
+                    }
+                    engine.recordSelection(fullPy, finalSimp, lastCommitted)
+                } else if (selectedPrefixSimp.isEmpty()) {
+                    engine.recordSelection(curLearnPy, best.text, lastCommitted)
+                }
             }
         }
-        commitTextAndClear(finalText, trackPrediction = true)
+        commitTextAndClear(finalText, trackPrediction = true, predictionKey = finalSimp)
     }
 
     private fun updateCandidates() {
@@ -3021,7 +3393,7 @@ class KeyboardService : InputMethodService() {
                 candidateBar.addView(candButton("🗑清空", textColor = palette.textHint) {
                     val before = readCurrentEditorText()
                     if (before.isNotEmpty()) {
-                        lastDeletedText = before
+                        pushUndoDeleted(before, cursorPos = 0)
                         replaceCurrentEditorText("")
                         Toast.makeText(this, "已清空输入框", Toast.LENGTH_SHORT).show()
                     }
@@ -3077,14 +3449,14 @@ class KeyboardService : InputMethodService() {
                 }
             }
 
-            // 误删撤销按钮（最优先展示）
-            if (lastDeletedText.isNotEmpty()) {
-                val preview = if (lastDeletedText.length > 8) "${lastDeletedText.take(8)}…" else lastDeletedText
+            // 误删撤销按钮（支持多级撤销栈，最优先展示）
+            val topUndo = peekUndoDeleted()
+            if (topUndo.isNotEmpty()) {
+                val preview = if (topUndo.length > 8) "${topUndo.take(8)}…" else topUndo
+                val countBadge = if (undoStackSize() > 1) "(${undoStackSize()})" else ""
                 candidateBar.addView(
-                    candButton("↩ 撤销「$preview」", textColor = palette.textPink) {
-                        val restore = lastDeletedText
-                        lastDeletedText = ""
-                        commitTextAndClear(restore, trackPrediction = false)
+                    candButton("↩ 撤销$countBadge「$preview」", textColor = palette.textPink) {
+                        restoreTopUndo()
                     }.apply { textSize = 13f }
                 )
             }
@@ -3122,8 +3494,13 @@ class KeyboardService : InputMethodService() {
                     textColor = if (oneHandMode != "off") palette.textGold else palette.textHint
                 ) {
                     oneHandMode = if (oneHandMode == "off") "right" else "off"
-                    getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                        .edit().putString("one_hand_mode", oneHandMode).apply()
+                    val ed = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                        .edit().putString("one_hand_mode", oneHandMode)
+                    if (oneHandMode != "off" && splitMode) {
+                        splitMode = false
+                        ed.putBoolean("split_keyboard", false)
+                    }
+                    ed.apply()
                     buildKeyboard()
                     updateCandidates()
                 }.apply { textSize = 12f }
@@ -3135,8 +3512,13 @@ class KeyboardService : InputMethodService() {
                         textColor = if (splitMode) palette.textGold else palette.textHint
                     ) {
                         splitMode = !splitMode
-                        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                            .edit().putBoolean("split_keyboard", splitMode).apply()
+                        val ed = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                            .edit().putBoolean("split_keyboard", splitMode)
+                        if (splitMode && oneHandMode != "off") {
+                            oneHandMode = "off"
+                            ed.putString("one_hand_mode", "off")
+                        }
+                        ed.apply()
                         buildKeyboard()
                         updateCandidates()
                     }.apply { textSize = 12f }
@@ -3187,7 +3569,7 @@ class KeyboardService : InputMethodService() {
                 candidateBar.addView(
                     candButton(displayP, textColor = palette.textPrimary) {
                         if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted)
-                        commitTextAndClear(displayP, trackPrediction = true)
+                        commitTextAndClear(displayP, trackPrediction = true, predictionKey = p)
                     }
                 )
             }
@@ -3205,7 +3587,9 @@ class KeyboardService : InputMethodService() {
             val cands = strokeEngine.candidates(composing.toString())
             for (c in cands) {
                 val outC = maybeTraditional(c)
-                candidateBar.addView(candButton(outC) { commitTextAndClear(outC, trackPrediction = true) })
+                candidateBar.addView(
+                    candButton(outC) { commitTextAndClear(outC, trackPrediction = true, predictionKey = c) }
+                )
             }
             candidateScroll.post { candidateScroll.scrollTo(0, 0) }
             return
@@ -3251,9 +3635,18 @@ class KeyboardService : InputMethodService() {
             if (isEnglishComposingMode()) {
                 for (eng in EnglishDict.candidates(composing.toString())) {
                     candidateBar.addView(
-                        candButton(eng) {
+                        candButton(eng, onLongClick = {
+                            val removed = EnglishDict.removeUserWord(this, eng)
+                            Toast.makeText(
+                                this,
+                                if (removed) "已从常用英文词移除「$eng」" else "「$eng」为系统词库词条",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (removed) updateCandidates()
+                        }) {
                             if (!isPasswordField) EnglishDict.recordWord(this, eng)
                             commitTextAndClear("$eng ", trackPrediction = false)
+                            lastSpaceTapTime = System.currentTimeMillis()
                             maybeAutoCapEnglish()
                         }
                     )
@@ -3331,15 +3724,27 @@ class KeyboardService : InputMethodService() {
         super.onStartInput(attribute, restarting)
         stopVoiceRecognition()
         stopBackspaceRepeat()
+        cancelSpaceVoice()
         cancelLongPress()
-        cancelMultiTap(commit = false)
+        cancelMultiTap(commit = true)
         dismissKeyPopup()
+        if (hasComposing()) {
+            currentInputConnection?.finishComposingText()
+        }
         composing.clear()
         selectedPrefix.clear()
+        selectedPrefixSimp.clear()
         sessionPinyin.clear()
+        sessionDirty = false
         t9LockedSyl = ""
         lastCommitted = ""
-        lastContext = ""
+        if (!restarting) {
+            lastContext = ""
+            symbolPage = 0
+        }
+        if (pendingOtpCode.isNotEmpty() && System.currentTimeMillis() - pendingOtpTime > 180_000L) {
+            pendingOtpCode = ""
+        }
         editorSelStart = -1
         editorSelEnd = -1
         editorCandStart = -1
@@ -3354,7 +3759,7 @@ class KeyboardService : InputMethodService() {
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val newHeight = prefs.getString("key_height", "normal") ?: "normal"
         val newOneHand = prefs.getString("one_hand_mode", "off") ?: "off"
-        val newSplit = prefs.getBoolean("split_keyboard", false)
+        val newSplit = if (newOneHand != "off") false else prefs.getBoolean("split_keyboard", false)
         val newCtxAi = prefs.getBoolean("ctx_ai", false)
         val sizingChanged = (newHeight != keyHeightMode) || (newOneHand != oneHandMode) || (newSplit != splitMode)
         keyHeightMode = newHeight
@@ -3370,10 +3775,11 @@ class KeyboardService : InputMethodService() {
             engine.reloadUserDict()
             EnglishDict.loadUserWords(this)
             loadPinnedClipboard()
+            loadClipboardHistory()
             loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
             loadRecentSymbols(prefs.getString("recent_symbols", "").orEmpty())
         }
-        lastDeletedText = ""
+        clearUndoStack()
         lastSpaceTapTime = 0L
         engine.reloadFuzzyRules()
         val savedLayout = InputLayout.fromPref(
@@ -3450,6 +3856,7 @@ class KeyboardService : InputMethodService() {
         }
         if (ScreenReplyBus.autoOpenFlirt && !isPasswordField && ::keysArea.isInitialized) {
             flirtTab = FlirtTab.REPLY
+            flirtCollapsed = false
             switchPanel(PanelMode.FLIRT)
         } else if (needRebuild && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
@@ -3458,6 +3865,7 @@ class KeyboardService : InputMethodService() {
         if (englishMode && !isPasswordField && !numberMode && !symbolMode) {
             maybeAutoCapEnglish()
         }
+        updateT9SideBar()
         updateTopBarButtons()
         updateCandidates()
     }
@@ -3480,8 +3888,18 @@ class KeyboardService : InputMethodService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val newPalette = ThemeColors.resolvePalette(this)
-        if (newPalette != palette) {
+        val themeChanged = newPalette != palette
+        val layoutChanged = newConfig.orientation != lastOrientation ||
+            newConfig.screenWidthDp != lastScreenWidthDp ||
+            newConfig.screenHeightDp != lastScreenHeightDp ||
+            newConfig.fontScale != lastFontScale
+        lastOrientation = newConfig.orientation
+        lastScreenWidthDp = newConfig.screenWidthDp
+        lastScreenHeightDp = newConfig.screenHeightDp
+        lastFontScale = newConfig.fontScale
+        if (themeChanged || layoutChanged) {
             palette = newPalette
+            dismissKeyPopup()
             if (::rootView.isInitialized) rootView.setBackgroundColor(palette.rootBg)
             if (::keysArea.isInitialized) {
                 if (panelMode == PanelMode.KEYBOARD) buildKeyboard() else switchPanel(panelMode)
@@ -3491,16 +3909,43 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        stopVoiceRecognition()
+        stopBackspaceRepeat()
+        cancelSpaceVoice()
+        cancelLongPress()
+        dismissKeyPopup()
+        cancelMultiTap(commit = true)
+        if (hasComposing()) {
+            currentInputConnection?.finishComposingText()
+            composing.clear()
+            selectedPrefix.clear()
+            selectedPrefixSimp.clear()
+            sessionPinyin.clear()
+            sessionDirty = false
+            t9LockedSyl = ""
+            updateT9SideBar()
+            updateCandidates()
+        }
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
         stopVoiceRecognition()
         stopBackspaceRepeat()
+        cancelSpaceVoice()
         cancelLongPress()
-        cancelMultiTap(commit = false)
+        cancelMultiTap(commit = true)
         dismissKeyPopup()
+        if (hasComposing()) {
+            currentInputConnection?.finishComposingText()
+        }
         composing.clear()
         selectedPrefix.clear()
+        selectedPrefixSimp.clear()
         sessionPinyin.clear()
+        sessionDirty = false
         t9LockedSyl = ""
         lastCommitted = ""
         updateT9SideBar()
@@ -3510,11 +3955,23 @@ class KeyboardService : InputMethodService() {
     override fun onDestroy() {
         ScreenReplyBus.onUpdate = null
         ScreenReplyBus.onRequestShowKeyboard = null
+        cancelActiveAiRequest()
+        try {
+            aiExecutor.shutdownNow()
+        } catch (_: Throwable) {
+        }
+        if (::engine.isInitialized) {
+            engine.shutdown()
+        }
         stopVoiceRecognition()
+        voiceStatusText = null
+        voicePartialText = null
         stopBackspaceRepeat()
+        cancelSpaceVoice()
         cancelLongPress()
         cancelMultiTap(commit = false)
         dismissKeyPopup()
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             clipListener?.let { cm.removePrimaryClipChangedListener(it) }
