@@ -279,6 +279,41 @@ object AiClient {
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "续写结果解析为空"
     }
 
+    /** 按场景分类、人设与撩度动态生成一批新鲜情话（每条一行，去重返回）。 */
+    fun generateFlirtPhrases(
+        cfg: AiConfig,
+        category: String,
+        contextText: String = "",
+        count: Int = 5
+    ): Pair<List<String>, String?> {
+        val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val role = personaPrompt(cfg.persona)
+        val ctxHint = if (contextText.isNotBlank()) {
+            "对方刚发来：「${contextText.trim().take(80)}」，请顺着这句话的语境来写。\n"
+        } else {
+            ""
+        }
+        val prompt = """
+            $role。
+            ${ctxHint}请围绕「$category」这个聊天场景，按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，新写 $count 条新鲜、自然、不撞梗的中文聊天句子。
+            要求：
+            1. 每条 10～35 字，像真人发微信，不要油腻、不要说教。
+            2. 每行输出 1 条，一共 $count 行；不要编号、不要加引号、不要解释或标题。
+        """.trimIndent()
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        if (raw == null) return emptyList<String>() to err
+        val lines = raw.lines()
+            .map { line ->
+                line.trim()
+                    .replace(Regex("^([0-9]+[.、)）]|[-•*]+)\\s*"), "")
+                    .trim('"', '\'', '“', '”', '「', '」', ' ')
+            }
+            .filter { it.length in 4..80 }
+            .distinct()
+            .take(count)
+        return if (lines.isNotEmpty()) lines to null else emptyList<String>() to "AI 生成情话解析为空"
+    }
+
     /** 一键中英互译（自动判断中译英或英译中），返回 3 条不同语气译文。 */
     fun translateDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
         val cjkCount = draft.count { it in '\u4e00'..'\u9fff' }

@@ -1,7 +1,15 @@
 package com.flirty.ime
 
-/** 聊骚模式语料：触发词 -> 回复建议；以及分类的通用弹药库。 */
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 聊骚模式语料：触发词 -> 回复建议；分类弹药库；以及 AI 动态情话缓存与个人收藏持久化。 */
 object FlirtBank {
+
+    private const val PREF_FAV_PHRASES = "flirt_fav_phrases"
+    private const val PREF_DYNAMIC_CACHE = "flirt_dynamic_cache"
+    private const val MAX_FAVORITES = 80
 
     /** 关键词触发：对方消息里含这些词时，候选栏优先给神回复。 */
     val triggers: List<Pair<Regex, List<String>>> = listOf(
@@ -192,5 +200,102 @@ object FlirtBank {
             }
         }
         return out
+    }
+
+    /** 读取用户收藏/自建的情话列表（按最新在前）。 */
+    fun loadFavorites(ctx: Context): MutableList<String> {
+        val raw = ctx.getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_FAV_PHRASES, null) ?: return mutableListOf()
+        val list = mutableListOf<String>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty() && s !in list) list.add(s)
+            }
+        } catch (_: Throwable) {
+        }
+        return list
+    }
+
+    private fun saveFavorites(ctx: Context, list: List<String>) {
+        val arr = JSONArray()
+        for (s in list.take(MAX_FAVORITES)) arr.put(s)
+        ctx.getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_FAV_PHRASES, arr.toString())
+            .apply()
+    }
+
+    fun isFavorite(ctx: Context, text: String): Boolean =
+        text.trim() in loadFavorites(ctx)
+
+    /** 切换收藏状态；返回切换后是否已收藏。 */
+    fun toggleFavorite(ctx: Context, text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val list = loadFavorites(ctx)
+        val added = if (clean in list) {
+            list.remove(clean)
+            false
+        } else {
+            list.add(0, clean)
+            true
+        }
+        saveFavorites(ctx, list)
+        return added
+    }
+
+    /** 手动新增/置顶一条自建情话。 */
+    fun addFavorite(ctx: Context, text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val list = loadFavorites(ctx)
+        list.remove(clean)
+        list.add(0, clean)
+        saveFavorites(ctx, list)
+        return true
+    }
+
+    fun removeFavorite(ctx: Context, text: String): Boolean {
+        val clean = text.trim()
+        val list = loadFavorites(ctx)
+        val removed = list.remove(clean)
+        if (removed) saveFavorites(ctx, list)
+        return removed
+    }
+
+    /** 读取某分类下最近一次 AI 动态生成的情话缓存。 */
+    fun loadDynamicForCategory(ctx: Context, category: String): List<String> {
+        val raw = ctx.getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_DYNAMIC_CACHE, null) ?: return emptyList()
+        return try {
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray(category) ?: return emptyList()
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty() && s !in out) out.add(s)
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /** 保存某分类下 AI 最新生成的情话到本地缓存（自动随 JSON 备份导出）。 */
+    fun saveDynamicForCategory(ctx: Context, category: String, items: List<String>) {
+        val prefs = ctx.getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+        val obj = try {
+            JSONObject(prefs.getString(PREF_DYNAMIC_CACHE, null) ?: "{}")
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        val arr = JSONArray()
+        for (s in items.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)) {
+            arr.put(s)
+        }
+        obj.put(category, arr)
+        prefs.edit().putString(PREF_DYNAMIC_CACHE, obj.toString()).apply()
     }
 }
