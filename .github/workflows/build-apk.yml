@@ -31,11 +31,15 @@ jobs:
       - name: Decode signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$RUNNER_TEMP/flirty.jks"
+            echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/flirty.jks"
             echo "KEYSTORE_FILE=$RUNNER_TEMP/flirty.jks" >> "$GITHUB_ENV"
-            echo "Using fixed keystore from GitHub Secrets"
+            echo "Using fixed keystore from GitHub Secrets (bytes=$(wc -c < "$RUNNER_TEMP/flirty.jks"))"
+            keytool -list -keystore "$RUNNER_TEMP/flirty.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null
+            echo "Keystore verified OK"
           else
             echo "Warning: KEYSTORE_BASE64 not set, falling back to ephemeral debug keystore"
           fi

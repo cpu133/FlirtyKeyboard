@@ -15,3 +15,7 @@
 flirt_ai.conf
 ime_debug.log
 ime_error.log
+key_command.txt
+*.p12
+*.pem
+__pycache__/

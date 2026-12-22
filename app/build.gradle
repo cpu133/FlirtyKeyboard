@@ -25,16 +25,19 @@ android {
     }
     kotlinOptions { jvmTarget = '17' }
 
-    def ksFilePath = System.getenv("KEYSTORE_FILE")
-    def hasFixedKeystore = ksFilePath != null && new File(ksFilePath).exists()
+    def ksFilePath = System.getenv("KEYSTORE_FILE")?.trim()
+    def ksStorePass = System.getenv("KEYSTORE_PASSWORD")?.trim()
+    def ksAlias = System.getenv("KEY_ALIAS")?.trim()
+    def ksKeyPass = (System.getenv("KEY_PASSWORD")?.trim() ?: ksStorePass)
+    def hasFixedKeystore = ksFilePath != null && !ksFilePath.isEmpty() && new File(ksFilePath).exists()
 
     signingConfigs {
         if (hasFixedKeystore) {
             fixed {
                 storeFile file(ksFilePath)
-                storePassword System.getenv("KEYSTORE_PASSWORD")
-                keyAlias System.getenv("KEY_ALIAS")
-                keyPassword System.getenv("KEY_PASSWORD")
+                storePassword ksStorePass
+                keyAlias ksAlias
+                keyPassword ksKeyPass
             }
         }
     }
