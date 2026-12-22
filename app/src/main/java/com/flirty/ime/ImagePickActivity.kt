@@ -57,7 +57,10 @@ class ImagePickActivity : Activity() {
     private fun processPickedImage(uri: Uri) {
         val appCtx = applicationContext
         ScreenReplyBus.busy = true
+        ScreenReplyBus.autoOpenFlirt = true
+        ScreenReplyBus.unread = true
         ScreenReplyBus.latestError = null
+        ScreenReplyBus.statusText = "🤖 已选图，AI 正在识图思考中…"
         ScreenReplyBus.notifyUpdated()
         Toast.makeText(appCtx, "🖼️ 已选图，AI 识图思考中…", Toast.LENGTH_SHORT).show()
 
@@ -67,6 +70,9 @@ class ImagePickActivity : Activity() {
                 mainHandler.post {
                     ScreenReplyBus.busy = false
                     ScreenReplyBus.latestError = "图片读取失败"
+                    ScreenReplyBus.statusText = "❌ 图片读取失败，请重新选择"
+                    ScreenReplyBus.unread = true
+                    ScreenReplyBus.autoOpenFlirt = true
                     ScreenReplyBus.notifyUpdated()
                     Toast.makeText(appCtx, "图片读取失败，请重新选择", Toast.LENGTH_LONG).show()
                 }
@@ -77,17 +83,22 @@ class ImagePickActivity : Activity() {
             val (replies, err) = AiClient.generateRepliesFromImage(cfg, base64)
             mainHandler.post {
                 ScreenReplyBus.busy = false
+                ScreenReplyBus.unread = true
+                ScreenReplyBus.autoOpenFlirt = true
                 if (replies.isNotEmpty()) {
                     ScreenReplyBus.latestReplies = replies
                     ScreenReplyBus.latestError = null
+                    ScreenReplyBus.statusText = "✨ 已根据图片生成 ${replies.size} 条回复（点击上屏）"
                     Toast.makeText(
                         appCtx,
-                        "✨ AI 已根据图片生成 ${replies.size} 条回复，点开「撩」查看",
+                        "✨ AI 已根据图片生成 ${replies.size} 条回复，点击输入框自动展示",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
-                    ScreenReplyBus.latestError = err ?: "AI 识图失败"
-                    Toast.makeText(appCtx, err ?: "AI 识图失败，请重试", Toast.LENGTH_LONG).show()
+                    val msg = err ?: "AI 识图失败"
+                    ScreenReplyBus.latestError = msg
+                    ScreenReplyBus.statusText = "❌ $msg"
+                    Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
                 }
                 ScreenReplyBus.notifyUpdated()
             }
@@ -122,8 +133,16 @@ class ImagePickActivity : Activity() {
         }
         val baos = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+        val fullBytes = baos.toByteArray()
+        val thumbW = 140
+        val thumbH = (scaled.height.toFloat() * thumbW / scaled.width).toInt().coerceAtLeast(1)
+        val thumbBmp = Bitmap.createScaledBitmap(scaled, thumbW, thumbH, true)
+        val thumbOut = ByteArrayOutputStream()
+        thumbBmp.compress(Bitmap.CompressFormat.JPEG, 65, thumbOut)
+        ScreenReplyBus.lastThumbBytes = thumbOut.toByteArray()
+        if (thumbBmp !== scaled) thumbBmp.recycle()
         scaled.recycle()
-        Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        Base64.encodeToString(fullBytes, Base64.NO_WRAP)
     } catch (_: Throwable) {
         null
     }

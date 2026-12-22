@@ -439,10 +439,13 @@ object AiClient {
     }
 }
 
-/** 截屏识图结果总线：连接 ScreenCaptureService 与 KeyboardService。 */
+/** 截屏/选图识图结果总线：连接 ScreenCaptureService / ImagePickActivity 与 KeyboardService。 */
 object ScreenReplyBus {
     @Volatile
     var busy: Boolean = false
+
+    @Volatile
+    var statusText: String = ""
 
     @Volatile
     var latestReplies: List<Pair<String, String>> = emptyList()
@@ -451,7 +454,27 @@ object ScreenReplyBus {
     var latestError: String? = null
 
     @Volatile
+    var unread: Boolean = false
+
+    @Volatile
+    var autoOpenFlirt: Boolean = false
+
+    @Volatile
+    var lastThumbBytes: ByteArray? = null
+
+    @Volatile
     var onUpdate: (() -> Unit)? = null
+
+    fun clearAll() {
+        busy = false
+        statusText = ""
+        latestReplies = emptyList()
+        latestError = null
+        unread = false
+        autoOpenFlirt = false
+        lastThumbBytes = null
+        notifyUpdated()
+    }
 
     fun notifyUpdated() {
         onUpdate?.invoke()

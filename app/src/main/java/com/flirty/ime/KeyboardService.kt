@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -28,6 +29,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -163,6 +165,14 @@ class KeyboardService : InputMethodService() {
         strokeEngine = StrokeEngine(this) {
             mainHandler.post {
                 if (composing.isNotEmpty() && strokeMode) updateCandidates()
+            }
+        }
+        ScreenReplyBus.onUpdate = {
+            mainHandler.post {
+                updateTopBarButtons()
+                if (panelMode == PanelMode.FLIRT && ::keysArea.isInitialized) {
+                    switchPanel(PanelMode.FLIRT)
+                }
             }
         }
         try {
@@ -1031,8 +1041,13 @@ class KeyboardService : InputMethodService() {
     private fun updateTopBarButtons() {
         val showToolIcons = !hasComposing()
         flirtTopBtn?.apply {
-            text = if (panelMode == PanelMode.FLIRT) "✕" else "撩"
-            setTextColor(palette.textPink)
+            text = when {
+                panelMode == PanelMode.FLIRT -> "✕"
+                ScreenReplyBus.busy -> "⏳"
+                ScreenReplyBus.unread && ScreenReplyBus.latestReplies.isNotEmpty() -> "撩·${ScreenReplyBus.latestReplies.size}"
+                else -> "撩"
+            }
+            setTextColor(if (ScreenReplyBus.unread && panelMode != PanelMode.FLIRT) palette.textGold else palette.textPink)
             background = if (panelMode == PanelMode.FLIRT) {
                 makeKeyBg(palette.activeBg, palette.activePressed)
             } else {
@@ -3195,14 +3210,76 @@ class KeyboardService : InputMethodService() {
         visionRow.addView(screenBtn)
         visionRow.addView(pickImgBtn)
         col.addView(visionRow)
+
+        // 截屏/选图识图状态与缩略图回显区（避免切回键盘后看不到进度、错误或结果）
+        if (ScreenReplyBus.busy || ScreenReplyBus.statusText.isNotEmpty() || ScreenReplyBus.lastThumbBytes != null) {
+            val statusCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = makeKeyBg(palette.funcBg, palette.funcBg)
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                    setMargins(0, 0, 0, dp(4))
+                }
+            }
+            val thumbBytes = ScreenReplyBus.lastThumbBytes
+            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                val bmp = try {
+                    BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (bmp != null) {
+                    statusCard.addView(ImageView(this).apply {
+                        setImageBitmap(bmp)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        layoutParams = LinearLayout.LayoutParams(dp(44), dp(58)).apply {
+                            setMargins(0, 0, dp(8), 0)
+                        }
+                    })
+                }
+            }
+            statusCard.addView(TextView(this).apply {
+                text = ScreenReplyBus.statusText.ifEmpty {
+                    if (ScreenReplyBus.busy) "🤖 AI 正在识图思考中…" else "📸 已截取画面"
+                }
+                textSize = 13f
+                setTextColor(if (ScreenReplyBus.latestError != null) palette.dangerText else palette.textAccent)
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            })
+            if (!ScreenReplyBus.busy) {
+                statusCard.addView(Button(this).apply {
+                    text = "清除"
+                    isAllCaps = false
+                    textSize = 12f
+                    setTextColor(palette.textHint)
+                    background = makeKeyBg(palette.keyBg, palette.keyPressed)
+                    setPadding(dp(8), 0, dp(8), 0)
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                    layoutParams = LinearLayout.LayoutParams(-2, dp(30))
+                    setOnClickListener {
+                        ScreenReplyBus.clearAll()
+                        switchPanel(PanelMode.FLIRT)
+                    }
+                })
+            }
+            col.addView(statusCard)
+        }
+
         col.addView(aiResultsBox)
 
-        // 若刚刚通过「截屏识图」生成了回复，自动展示在候选区
+        // 若刚刚通过「截屏/选图识图」生成了回复，自动展示在候选区
         if (ScreenReplyBus.latestReplies.isNotEmpty()) {
             renderAiCandidates(ScreenReplyBus.latestReplies, replaceEditor = false)
+            ScreenReplyBus.unread = false
+            ScreenReplyBus.autoOpenFlirt = false
+        } else if (!ScreenReplyBus.busy && ScreenReplyBus.latestError != null) {
+            ScreenReplyBus.unread = false
+            ScreenReplyBus.autoOpenFlirt = false
         }
         ScreenReplyBus.onUpdate = {
             mainHandler.post {
+                updateTopBarButtons()
                 if (panelMode == PanelMode.FLIRT && ::keysArea.isInitialized) {
                     switchPanel(PanelMode.FLIRT)
                 }
@@ -3770,7 +3847,9 @@ class KeyboardService : InputMethodService() {
         if (::rootView.isInitialized && themeChanged) {
             rootView.setBackgroundColor(palette.rootBg)
         }
-        if (needRebuild && ::keysArea.isInitialized) {
+        if (ScreenReplyBus.autoOpenFlirt && !isPasswordField && ::keysArea.isInitialized) {
+            switchPanel(PanelMode.FLIRT)
+        } else if (needRebuild && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
             buildKeyboard()
         }

@@ -61,7 +61,10 @@ class ScreenCaptureService : Service() {
         }
 
         ScreenReplyBus.busy = true
+        ScreenReplyBus.autoOpenFlirt = true
+        ScreenReplyBus.unread = true
         ScreenReplyBus.latestError = null
+        ScreenReplyBus.statusText = "📸 正在抓取屏幕…"
         ScreenReplyBus.notifyUpdated()
 
         // 延迟 300ms 等待系统授权弹窗和键盘完全收起后再截屏
@@ -158,8 +161,17 @@ class ScreenCaptureService : Service() {
                     if (cropped !== rawBmp) rawBmp.recycle()
                     val baos = ByteArrayOutputStream()
                     cropped.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                    val fullBytes = baos.toByteArray()
+                    // 生成轻量缩略图用于面板回显确认
+                    val thumbW = 140
+                    val thumbH = (h.toFloat() * thumbW / w).toInt().coerceAtLeast(1)
+                    val thumbBmp = Bitmap.createScaledBitmap(cropped, thumbW, thumbH, true)
+                    val thumbOut = ByteArrayOutputStream()
+                    thumbBmp.compress(Bitmap.CompressFormat.JPEG, 65, thumbOut)
+                    ScreenReplyBus.lastThumbBytes = thumbOut.toByteArray()
+                    if (thumbBmp !== cropped) thumbBmp.recycle()
                     cropped.recycle()
-                    Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                    Base64.encodeToString(fullBytes, Base64.NO_WRAP)
                 } catch (e: Throwable) {
                     null
                 } finally {
@@ -199,23 +211,30 @@ class ScreenCaptureService : Service() {
     }
 
     private fun sendToVisionModel(base64Jpeg: String) {
+        ScreenReplyBus.statusText = "🤖 已截屏，AI 正在识图思考中…"
+        ScreenReplyBus.notifyUpdated()
         Toast.makeText(this, "📸 已截屏，AI 识图思考中…", Toast.LENGTH_SHORT).show()
         val cfg = AiClient.loadConfig(this)
         Thread {
             val (replies, err) = AiClient.generateRepliesFromImage(cfg, base64Jpeg)
             mainHandler.post {
                 ScreenReplyBus.busy = false
+                ScreenReplyBus.unread = true
+                ScreenReplyBus.autoOpenFlirt = true
                 if (replies.isNotEmpty()) {
                     ScreenReplyBus.latestReplies = replies
                     ScreenReplyBus.latestError = null
+                    ScreenReplyBus.statusText = "✨ 已根据截屏生成 ${replies.size} 条回复（点击上屏）"
                     Toast.makeText(
                         this,
-                        "✨ AI 已根据截屏生成 ${replies.size} 条回复，点开「撩」查看",
+                        "✨ AI 已根据截屏生成 ${replies.size} 条回复，点击输入框自动展示",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
-                    ScreenReplyBus.latestError = err ?: "AI 识图失败"
-                    Toast.makeText(this, err ?: "AI 识图失败，请重试", Toast.LENGTH_LONG).show()
+                    val msg = err ?: "AI 识图失败"
+                    ScreenReplyBus.latestError = msg
+                    ScreenReplyBus.statusText = "❌ $msg"
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
                 ScreenReplyBus.notifyUpdated()
                 stopSelfClean()
@@ -226,6 +245,9 @@ class ScreenCaptureService : Service() {
     private fun finishWithError(msg: String) {
         ScreenReplyBus.busy = false
         ScreenReplyBus.latestError = msg
+        ScreenReplyBus.statusText = "❌ $msg"
+        ScreenReplyBus.unread = true
+        ScreenReplyBus.autoOpenFlirt = true
         ScreenReplyBus.notifyUpdated()
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         stopSelfClean()
