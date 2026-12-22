@@ -3150,90 +3150,13 @@ class KeyboardService : InputMethodService() {
             }
         }
 
-        // 2. 当前 Tab 内容区（占满剩余高度，内部独立滚动）
+        // 2. 当前 Tab 内容区（占满剩余高度，内部独立滚动；快捷编辑键已整合到顶部候选栏，不挤占下方内容区）
         val body: View = when (flirtTab) {
             FlirtTab.REPLY -> buildFlirtReplyTab(cfg)
             FlirtTab.WRITE -> buildFlirtWriteTab(cfg)
             FlirtTab.PHRASES -> buildFlirtPhrasesTab(cfg)
         }
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        // 3. 底部固定快捷编辑栏：无需退出「撩」面板即可移动光标、编辑、清空、退格（支持长按连删）或发送
-        val bottomEditRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(-1, dp(32)).apply {
-                setMargins(0, dp(3), 0, 0)
-            }
-        }
-        fun miniBarBtn(
-            label: String,
-            weight: Float = 1f,
-            color: Int = palette.textPrimary,
-            bg: Int = palette.funcBg,
-            pressed: Int = palette.funcPressed,
-            onClick: (() -> Unit)? = null
-        ): Button = Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 12.5f
-            includeFontPadding = false
-            setTextColor(color)
-            background = makeKeyBg(bg, pressed)
-            setPadding(dp(2), 0, dp(2), 0)
-            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, dp(30), weight).apply {
-                setMargins(dp(1), 0, dp(1), 0)
-            }
-            if (onClick != null) {
-                setOnClickListener {
-                    vibrate(this)
-                    onClick()
-                }
-            }
-        }
-        bottomEditRow.addView(miniBarBtn("←", weight = 0.7f) { sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT) })
-        bottomEditRow.addView(miniBarBtn("→", weight = 0.7f) { sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
-        bottomEditRow.addView(miniBarBtn("✂️编辑", weight = 1.0f) { switchPanel(PanelMode.EDIT) })
-        bottomEditRow.addView(miniBarBtn("🗑清空", weight = 1.0f, color = palette.textHint) {
-            val before = readCurrentEditorText()
-            if (before.isNotEmpty()) {
-                lastDeletedText = before
-                replaceCurrentEditorText("")
-                Toast.makeText(this@KeyboardService, "已清空输入框", Toast.LENGTH_SHORT).show()
-            }
-        })
-        val delBtn = miniBarBtn("⌫", weight = 1.0f, color = palette.textPink).apply {
-            setOnTouchListener { v, ev ->
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        v.isPressed = true
-                        vibrate(v)
-                        performBackspace()
-                        startBackspaceRepeat()
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.isPressed = false
-                        stopBackspaceRepeat()
-                        true
-                    }
-                    else -> false
-                }
-            }
-        }
-        bottomEditRow.addView(delBtn)
-        bottomEditRow.addView(
-            miniBarBtn(
-                "⏎发送",
-                weight = 1.1f,
-                color = palette.textGold,
-                bg = palette.activeBg,
-                pressed = palette.activePressed
-            ) { handleEnter() }
-        )
-        root.addView(bottomEditRow)
         return root
     }
 
@@ -4327,8 +4250,65 @@ class KeyboardService : InputMethodService() {
         updateTopBarButtons()
         candidateBar.removeAllViews()
         if (!hasComposing()) {
+            // 「撩」面板打开时，利用原本只显示截断提示词的顶栏候选区放快捷编辑键，0 像素额外占位
+            if (panelMode == PanelMode.FLIRT) {
+                val delTopBtn = Button(this).apply {
+                    text = "⌫"
+                    isAllCaps = false
+                    textSize = 15f
+                    includeFontPadding = false
+                    setTextColor(palette.textPink)
+                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
+                    setPadding(dp(10), 0, dp(10), 0)
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(-2, dp(32)).apply {
+                        setMargins(dp(2), 0, dp(3), 0)
+                    }
+                    setOnTouchListener { v, ev ->
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                v.isPressed = true
+                                vibrate(v)
+                                performBackspace()
+                                startBackspaceRepeat()
+                                true
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                v.isPressed = false
+                                stopBackspaceRepeat()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                }
+                candidateBar.addView(delTopBtn)
+                candidateBar.addView(candButton("🗑清空", textColor = palette.textHint) {
+                    val before = readCurrentEditorText()
+                    if (before.isNotEmpty()) {
+                        lastDeletedText = before
+                        replaceCurrentEditorText("")
+                        Toast.makeText(this, "已清空输入框", Toast.LENGTH_SHORT).show()
+                    }
+                }.apply { textSize = 12.5f })
+                candidateBar.addView(candButton("⏎发送", textColor = palette.textGold) {
+                    handleEnter()
+                }.apply { textSize = 12.5f })
+                candidateBar.addView(candButton("←", textColor = palette.textPrimary) {
+                    sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT)
+                }.apply { textSize = 14f })
+                candidateBar.addView(candButton("→", textColor = palette.textPrimary) {
+                    sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+                }.apply { textSize = 14f })
+                candidateBar.addView(candButton("✂️编辑", textColor = palette.textAccent) {
+                    switchPanel(PanelMode.EDIT)
+                }.apply { textSize = 12.5f })
+                candidateScroll.post { candidateScroll.scrollTo(0, 0) }
+                return
+            }
             val hintText = when (panelMode) {
-                PanelMode.FLIRT -> "💘 聊骚模式：点下方弹药，或点 ✕ 返回"
+                PanelMode.FLIRT -> null
                 PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
                 PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「撩」回话"
                 PanelMode.EDIT -> "✂️ 编辑模式：方向键移光标，点「选择」框选"
