@@ -101,6 +101,9 @@ class KeyboardService : InputMethodService() {
     private var lastSpaceTapTime = 0L
     private var splitMode: Boolean = false
     private var ctxAiEnabled: Boolean = false
+    private var shuangpinScheme: ShuangpinScheme = ShuangpinScheme.NONE
+    private var traditionalMode: Boolean = false
+    private val recentSymbols = ArrayDeque<String>()
     private var flirtTab: FlirtTab = FlirtTab.REPLY
     private var flirtCollapsed = false
     private var selectedFlirtCat: String = "土味情话"
@@ -171,8 +174,11 @@ class KeyboardService : InputMethodService() {
         hapticEnabled = prefs.getBoolean("haptic_enabled", true)
         splitMode = prefs.getBoolean("split_keyboard", false)
         ctxAiEnabled = prefs.getBoolean("ctx_ai", false)
+        shuangpinScheme = ShuangpinScheme.fromPref(prefs.getString("shuangpin_scheme", "none"))
+        traditionalMode = prefs.getBoolean("traditional_mode", false)
         lastBackupRestoredAt = prefs.getLong("backup_restored_at", 0L)
         loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
+        loadRecentSymbols(prefs.getString("recent_symbols", "").orEmpty())
         loadPinnedClipboard()
         EnglishDict.loadUserWords(this)
         inputLayout = InputLayout.fromPref(
@@ -251,6 +257,36 @@ class KeyboardService : InputMethodService() {
             .edit()
             .putString("recent_emojis", recentEmojis.joinToString("\u001F"))
             .apply()
+    }
+
+    private fun loadRecentSymbols(raw: String) {
+        recentSymbols.clear()
+        if (raw.isBlank()) return
+        for (item in raw.split("\u001F")) {
+            if (item.isNotEmpty() && item !in recentSymbols) recentSymbols.addLast(item)
+            if (recentSymbols.size >= 12) break
+        }
+    }
+
+    private fun recordRecentSymbol(sym: String) {
+        if (sym.isBlank() || sym.length > 4) return
+        if (sym.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }) return
+        recentSymbols.remove(sym)
+        recentSymbols.addFirst(sym)
+        while (recentSymbols.size > 12) recentSymbols.removeLast()
+        getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString("recent_symbols", recentSymbols.joinToString("\u001F"))
+            .apply()
+    }
+
+    private fun maybeTraditional(text: String): String =
+        if (traditionalMode) TradConverter.toTraditional(text) else text
+
+    private fun queryPinyinCandidates(raw: String, limit: Int = 20): List<Candidate> = when {
+        t9Mode && !englishMode -> engine.t9CandidatesWithSpan(raw, t9LockedSyl, limit)
+        shuangpinScheme != ShuangpinScheme.NONE && !englishMode -> engine.shuangpinCandidatesWithSpan(shuangpinScheme, raw, limit)
+        else -> engine.candidatesWithSpan(raw, limit)
     }
 
     private fun loadPinnedClipboard() {
@@ -1721,8 +1757,7 @@ class KeyboardService : InputMethodService() {
                 .map { Candidate(it, composing.length) }
             isEnglishComposingMode() -> EnglishDict.candidates(composing.toString(), limit = 30)
                 .map { Candidate(it, composing.length) }
-            t9Mode && !englishMode -> engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl, limit = 60)
-            else -> engine.candidatesWithSpan(composing.toString(), limit = 60)
+            else -> queryPinyinCandidates(composing.toString(), limit = 60)
         }
 
         // 按字长自适应分列：1-2字每行5个，3字以上每行3个
@@ -2172,6 +2207,13 @@ class KeyboardService : InputMethodService() {
         var downRawX = 0f
         var lastCursorX = 0f
         var draggingCursor = false
+        var voiceTriggered = false
+        var spaceVoiceRunnable: Runnable? = null
+
+        fun cancelSpaceVoice() {
+            spaceVoiceRunnable?.let { mainHandler.removeCallbacks(it) }
+            spaceVoiceRunnable = null
+        }
 
         btn.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -2180,11 +2222,26 @@ class KeyboardService : InputMethodService() {
                     downRawX = event.rawX
                     lastCursorX = event.rawX
                     draggingCursor = false
+                    voiceTriggered = false
+                    cancelSpaceVoice()
+                    if (!hasComposing() && !isPasswordField) {
+                        val r = Runnable {
+                            if (!draggingCursor) {
+                                voiceTriggered = true
+                                v.isPressed = false
+                                vibrate(v, HapticFeedbackConstants.LONG_PRESS)
+                                startVoiceInput()
+                            }
+                        }
+                        spaceVoiceRunnable = r
+                        mainHandler.postDelayed(r, 450L)
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!hasComposing()) {
+                    if (!hasComposing() && !voiceTriggered) {
                         if (!draggingCursor && abs(event.rawX - downRawX) >= triggerSlop) {
+                            cancelSpaceVoice()
                             draggingCursor = true
                             lastCursorX = event.rawX
                             btn.text = "◀ 光标 ▶"
@@ -2208,16 +2265,20 @@ class KeyboardService : InputMethodService() {
                 }
                 MotionEvent.ACTION_UP -> {
                     v.isPressed = false
+                    cancelSpaceVoice()
                     if (draggingCursor) {
                         btn.text = "空格"
                         draggingCursor = false
-                    } else {
+                    } else if (!voiceTriggered) {
                         onKey("空格")
                     }
+                    voiceTriggered = false
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
+                    cancelSpaceVoice()
+                    voiceTriggered = false
                     if (draggingCursor) {
                         btn.text = "空格"
                         draggingCursor = false
@@ -2983,6 +3044,47 @@ class KeyboardService : InputMethodService() {
                 keysArea.addView(r, LinearLayout.LayoutParams(-1, -2))
             }
         } else {
+            // 符号模式顶部显示「最近使用」符号快捷条
+            if (symbolMode && recentSymbols.isNotEmpty()) {
+                val recentScroll = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(32)).apply {
+                        setMargins(dp(2), dp(1), dp(2), dp(2))
+                    }
+                }
+                val recentRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                recentRow.addView(TextView(this).apply {
+                    text = "🕒"
+                    textSize = 12f
+                    setTextColor(palette.textHint)
+                    setPadding(dp(4), 0, dp(4), 0)
+                })
+                for (sym in recentSymbols) {
+                    recentRow.addView(Button(this).apply {
+                        text = sym
+                        isAllCaps = false
+                        textSize = 15f
+                        includeFontPadding = false
+                        setTextColor(palette.textPrimary)
+                        background = makeKeyBg(palette.funcBg, palette.funcPressed)
+                        setPadding(dp(10), 0, dp(10), 0)
+                        minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                        gravity = Gravity.CENTER
+                        layoutParams = LinearLayout.LayoutParams(-2, dp(28)).apply {
+                            setMargins(dp(2), 0, dp(2), 0)
+                        }
+                        setOnClickListener {
+                            vibrate(this)
+                            commitSmartPunctOrText(sym)
+                        }
+                    })
+                }
+                recentScroll.addView(recentRow)
+                keysArea.addView(recentScroll)
+            }
             // 数字/符号统一 3 行主键盘布局，每行不超过 10 个键，避免挤压和裁切
             val rows: List<List<String>> = if (numberMode) {
                 listOf(
@@ -4267,6 +4369,7 @@ class KeyboardService : InputMethodService() {
         } else {
             text
         }
+        if (!isPasswordField) recordRecentSymbol(normalized)
         val pair = if (!isPasswordField) pairedPunct[normalized] else null
         if (pair != null) {
             commitTextAndClear(pair, trackPrediction = false)
@@ -4389,15 +4492,20 @@ class KeyboardService : InputMethodService() {
     private fun selectCandidate(cand: Candidate) {
         val curPy = composing.toString()
         val consumed = cand.consumed.coerceIn(1, curPy.length.coerceAtLeast(1))
+        val outText = maybeTraditional(cand.text)
         if (consumed >= curPy.length) {
-            val finalText = selectedPrefix.toString() + cand.text
+            val finalText = selectedPrefix.toString() + outText
             if (!isPasswordField) {
                 if (t9Mode && !englishMode) {
                     val fullDigits = sessionPinyin.toString().ifEmpty { curPy }
-                    engine.recordT9Selection(fullDigits, finalText, lastCommitted)
+                    engine.recordT9Selection(fullDigits, cand.text, lastCommitted)
                 } else {
-                    val fullPy = sessionPinyin.toString().ifEmpty { curPy }
-                    engine.recordSelection(fullPy, finalText, lastCommitted)
+                    val fullPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                        engine.decodeShuangpin(shuangpinScheme, sessionPinyin.toString().ifEmpty { curPy }).replace("'", "")
+                    } else {
+                        sessionPinyin.toString().ifEmpty { curPy }.replace("'", "")
+                    }
+                    engine.recordSelection(fullPy, cand.text, lastCommitted)
                 }
             }
             commitTextAndClear(finalText, trackPrediction = true)
@@ -4407,10 +4515,15 @@ class KeyboardService : InputMethodService() {
                 if (t9Mode && !englishMode) {
                     engine.recordT9Selection(consumedPy, cand.text)
                 } else {
-                    engine.recordSelection(consumedPy, cand.text)
+                    val learnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                        engine.decodeShuangpin(shuangpinScheme, consumedPy).replace("'", "")
+                    } else {
+                        consumedPy.replace("'", "")
+                    }
+                    engine.recordSelection(learnPy, cand.text)
                 }
             }
-            selectedPrefix.append(cand.text)
+            selectedPrefix.append(outText)
             composing.delete(0, consumed)
             t9LockedSyl = ""
             syncComposingToEditor()
@@ -4454,14 +4567,22 @@ class KeyboardService : InputMethodService() {
                 return
             }
         }
-        val best = if (t9Mode && !englishMode) {
-            engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl).firstOrNull()
-        } else {
-            engine.candidatesWithSpan(composing.toString()).firstOrNull()
+        val best = queryPinyinCandidates(composing.toString()).firstOrNull()
+        val bestText = best?.text ?: composing.toString()
+        val finalText = selectedPrefix.toString() + maybeTraditional(bestText)
+        if (best != null && !isPasswordField) {
+            val rawAll = sessionPinyin.toString().ifEmpty { composing.toString() }
+            if (t9Mode && !englishMode) {
+                engine.recordT9Selection(rawAll, best.text, lastCommitted)
+            } else {
+                val learnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
+                    engine.decodeShuangpin(shuangpinScheme, rawAll).replace("'", "")
+                } else {
+                    rawAll.replace("'", "")
+                }
+                engine.recordSelection(learnPy, best.text, lastCommitted)
+            }
         }
-        val finalText = selectedPrefix.toString() + (best?.text ?: composing.toString())
-        val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString().ifEmpty { composing.toString() }
-        if (!isPasswordField) engine.recordSelection(fullPy, finalText, lastCommitted)
         commitTextAndClear(finalText, trackPrediction = true)
     }
 
@@ -4646,6 +4767,22 @@ class KeyboardService : InputMethodService() {
                     }.apply { textSize = 12f }
                 )
             }
+            candidateBar.addView(
+                candButton(
+                    label = if (traditionalMode) "繁" else "简",
+                    textColor = if (traditionalMode) palette.textGold else palette.textHint
+                ) {
+                    traditionalMode = !traditionalMode
+                    getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                        .edit().putBoolean("traditional_mode", traditionalMode).apply()
+                    Toast.makeText(
+                        this,
+                        if (traditionalMode) "已切换为繁体中文输出" else "已切换为简体中文输出",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    updateCandidates()
+                }.apply { textSize = 12f }
+            )
 
             val idleWords = when {
                 lastCommitted.isNotEmpty() -> engine.nextWordPredictions(lastCommitted)
@@ -4653,10 +4790,11 @@ class KeyboardService : InputMethodService() {
                 else -> emptyList()
             }
             for (p in idleWords) {
+                val displayP = maybeTraditional(p)
                 candidateBar.addView(
-                    candButton(p, textColor = palette.textPrimary) {
+                    candButton(displayP, textColor = palette.textPrimary) {
                         if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted)
-                        commitTextAndClear(p, trackPrediction = true)
+                        commitTextAndClear(displayP, trackPrediction = true)
                     }
                 )
             }
@@ -4673,7 +4811,8 @@ class KeyboardService : InputMethodService() {
             )
             val cands = strokeEngine.candidates(composing.toString())
             for (c in cands) {
-                candidateBar.addView(candButton(c) { commitTextAndClear(c, trackPrediction = true) })
+                val outC = maybeTraditional(c)
+                candidateBar.addView(candButton(outC) { commitTextAndClear(outC, trackPrediction = true) })
             }
             candidateScroll.post { candidateScroll.scrollTo(0, 0) }
             return
@@ -4681,15 +4820,28 @@ class KeyboardService : InputMethodService() {
 
         val rawDisplay = if (t9Mode && !englishMode && t9LockedSyl.isNotEmpty()) {
             selectedPrefix.toString() + t9LockedSyl + composing.toString().drop(t9LockedSyl.length.coerceAtMost(composing.length))
+        } else if (!t9Mode && !englishMode && shuangpinScheme != ShuangpinScheme.NONE && composing.isNotEmpty()) {
+            selectedPrefix.toString() + engine.decodeShuangpin(shuangpinScheme, composing.toString())
         } else {
             selectedPrefix.toString() + composing.toString()
         }
         // 组合原文预览（点击可直接上屏当前组合原文）
         candidateBar.addView(
             candButton(rawDisplay, textColor = palette.textAccent) {
-                commitTextAndClear(rawDisplay, trackPrediction = false)
+                commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
             }
         )
+        // 26 键中文组合态快捷分词符 '（如 xi'an -> 西安）
+        if (!t9Mode && !englishMode && composing.isNotEmpty() && !composing.endsWith('\'')) {
+            candidateBar.addView(
+                candButton("'", textColor = palette.textGold) {
+                    composing.append('\'')
+                    sessionPinyin.append('\'')
+                    syncComposingToEditor()
+                    updateCandidates()
+                }.apply { textSize = 16f }
+            )
+        }
 
         if (composing.isNotEmpty()) {
             // 快捷短语（常用语）优先展示
@@ -4716,21 +4868,18 @@ class KeyboardService : InputMethodService() {
                 candidateScroll.post { candidateScroll.scrollTo(0, 0) }
                 return
             }
-            val cands = if (t9Mode && !englishMode) {
-                engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl)
-            } else {
-                engine.candidatesWithSpan(composing.toString())
-            }
+            val cands = queryPinyinCandidates(composing.toString())
             val shownLower = HashSet<String>(cands.size)
             for (c in cands) {
+                val displayText = maybeTraditional(c.text)
                 shownLower.add(c.text.lowercase())
                 candidateBar.addView(
-                    candButton(c.text, onLongClick = {
+                    candButton(displayText, onLongClick = {
                         val py = if (t9Mode) "" else composing.toString()
                         val removed = engine.removeUserWord(py, c.text)
                         Toast.makeText(
                             this,
-                            if (removed) "已从常用词移除「${c.text}」" else "「${c.text}」为系统词库词条",
+                            if (removed) "已从常用词移除「$displayText」" else "「$displayText」为系统词库词条",
                             Toast.LENGTH_SHORT
                         ).show()
                         if (removed) updateCandidates()
@@ -4819,6 +4968,8 @@ class KeyboardService : InputMethodService() {
         oneHandMode = newOneHand
         splitMode = newSplit
         ctxAiEnabled = newCtxAi
+        shuangpinScheme = ShuangpinScheme.fromPref(prefs.getString("shuangpin_scheme", "none"))
+        traditionalMode = prefs.getBoolean("traditional_mode", false)
         hapticEnabled = prefs.getBoolean("haptic_enabled", true)
         val restoredAt = prefs.getLong("backup_restored_at", 0L)
         if (restoredAt != lastBackupRestoredAt) {
@@ -4827,6 +4978,7 @@ class KeyboardService : InputMethodService() {
             EnglishDict.loadUserWords(this)
             loadPinnedClipboard()
             loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
+            loadRecentSymbols(prefs.getString("recent_symbols", "").orEmpty())
         }
         lastDeletedText = ""
         lastSpaceTapTime = 0L

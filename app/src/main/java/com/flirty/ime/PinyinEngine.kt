@@ -2,6 +2,10 @@ package com.flirty.ime
 
 import android.content.Context
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /** 拼音候选词项：text 为展示/上屏文本，consumed 为消耗的拼音字母数（用于分段选词）。 */
 data class Candidate(val text: String, val consumed: Int)
@@ -512,8 +516,52 @@ class PinyinEngine(
     fun candidates(pinyin: String, limit: Int = 20): List<String> =
         candidatesWithSpan(pinyin, limit).map { it.text }
 
+    /** 将双拼输入串实时解码为带分词符的全拼（如小鹤 nihk -> ni'hao）。 */
+    fun decodeShuangpin(scheme: ShuangpinScheme, raw: String): String =
+        Shuangpin.decode(scheme, raw, dict.keys).first
+
+    /** 双拼模式候选：将双拼串解码为带分词符的全拼后复用全套词库与整句 DP。 */
+    fun shuangpinCandidatesWithSpan(
+        scheme: ShuangpinScheme,
+        raw: String,
+        limit: Int = 20
+    ): List<Candidate> {
+        if (raw.isEmpty()) return emptyList()
+        if (scheme == ShuangpinScheme.NONE) return candidatesWithSpan(raw, limit)
+        val decoded = decodeShuangpin(scheme, raw)
+        val base = candidatesWithSpan(decoded, limit)
+        if (base.isEmpty()) return emptyList()
+        val firstRawConsumed = if (raw.length >= 2 && raw[0] != '\'' && raw[1] != '\'') 2 else 1
+        return base.map { c ->
+            val mapped = if (c.consumed >= decoded.length) raw.length else firstRawConsumed.coerceAtMost(raw.length)
+            Candidate(c.text, mapped)
+        }
+    }
+
+    /** 日期 / 时间 / 星期快捷候选（rq / sj / xq）。 */
+    private fun dateTimeShortcuts(lower: String): List<String> {
+        val now = Date()
+        return when (lower) {
+            "rq", "riqi" -> listOf(
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now),
+                SimpleDateFormat("yyyy年M月d日", Locale.CHINA).format(now),
+                SimpleDateFormat("M月d日", Locale.CHINA).format(now)
+            )
+            "sj", "shijian" -> listOf(
+                SimpleDateFormat("HH:mm", Locale.US).format(now),
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(now)
+            )
+            "xq", "xingqi" -> {
+                val dow = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+                val cn = arrayOf("", "日", "一", "二", "三", "四", "五", "六").getOrElse(dow) { "" }
+                if (cn.isNotEmpty()) listOf("星期$cn", "周$cn") else emptyList()
+            }
+            else -> emptyList()
+        }
+    }
+
     /**
-     * 返回带消耗长度的候选列表（支持整句 DP + 分段选词 + 个人词频 + 模糊音 + 中英混输）。
+     * 返回带消耗长度的候选列表（支持分词符 ' + 日期时间快捷 + 整句 DP + 分段选词 + 个人词频 + 模糊音 + 中英混输）。
      */
     fun candidatesWithSpan(pinyin: String, limit: Int = 20): List<Candidate> {
         if (pinyin.isEmpty()) return emptyList()
@@ -528,9 +576,56 @@ class PinyinEngine(
             }
         }
 
+        // 0. 含手动分词符 '（如 xi'an -> 西安、fang'an -> 方案、双拼解码串 ni'hao）
+        if (lower.contains('\'')) {
+            val segs = lower.split('\'').filter { it.isNotEmpty() }
+            if (segs.isEmpty()) return emptyList()
+            val joined = segs.joinToString("")
+            for (w in userCandidatesFor(lower)) addCand(w, n)
+            for (w in userCandidatesFor(joined)) {
+                if (w.length >= segs.size) addCand(w, n)
+            }
+            // 词库整词命中（过滤字数少于分词段数的歧义单字，如 xi'an 过滤掉单字「先」）
+            val exactWords = words[joined].orEmpty().filter { it.length >= segs.size }
+            for (w in exactWords) addCand(w, n)
+            if (fuzzyPinyin && joined.length <= 12) {
+                for (w in expandFuzzyWordLookups(joined)) {
+                    if (w.length >= segs.size) addCand(w, n)
+                }
+            }
+            // 按分词段分别取首字/首词拼成强制切分整句
+            val segTops = segs.map { seg ->
+                val c = candidatesWithSpan(seg, 4)
+                if (c.isNotEmpty()) c.map { it.text } else listOf(seg)
+            }
+            val joinedBest = segTops.joinToString("") { it.first() }
+            addCand(joinedBest, n)
+            // 若只有 2 段，再补 2 条次优组合
+            if (segs.size == 2 && segTops[0].size > 1) {
+                addCand(segTops[0][1] + segTops[1][0], n)
+            }
+            // 第一段分段选词候选（消耗第一段 + 紧随其后的 '）
+            val firstSeg = segs.first()
+            val firstIdx = lower.indexOf(firstSeg)
+            val afterFirst = firstIdx + firstSeg.length
+            val firstConsume = if (afterFirst < n && lower[afterFirst] == '\'') afterFirst + 1 else afterFirst
+            for (c in candidatesWithSpan(firstSeg, 8)) {
+                addCand(c.text, firstConsume.coerceIn(1, n))
+            }
+            return result.take(limit)
+        }
+
         // 1. 个人自学习高频词（整串命中直接置顶）
         for (w in userCandidatesFor(lower)) {
             addCand(w, n)
+        }
+
+        // 1.5 日期 / 时间 / 星期快捷候选（rq / sj / xq）
+        val dtShorts = dateTimeShortcuts(lower)
+        if (dtShorts.isNotEmpty()) {
+            // 先放精确词首位（如「日期」「时间」），紧接着放动态日期/时间
+            words[lower]?.firstOrNull()?.let { addCand(it, n) }
+            for (dt in dtShorts) addCand(dt, n)
         }
 
         // 2. 精确词库命中（含模糊音变体）

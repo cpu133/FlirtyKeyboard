@@ -49,6 +49,9 @@ class SettingsActivity : Activity() {
     private lateinit var fuzzySwitch: Switch
     private lateinit var hapticSwitch: Switch
     private lateinit var ctxSwitch: Switch
+    private lateinit var tradSwitch: Switch
+    private var selectedShuangpin: String = "none"
+    private lateinit var shuangpinBtns: Map<String, Button>
     private var selectedLayout: String = "qwerty"
     private lateinit var layoutBtns: Map<String, Button>
     private var selectedTheme: String = "system"
@@ -72,6 +75,8 @@ class SettingsActivity : Activity() {
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
         val hapticEnabled = prefs.getBoolean("haptic_enabled", true)
         val ctxAiEnabled = prefs.getBoolean("ctx_ai", false)
+        val tradEnabled = prefs.getBoolean("traditional_mode", false)
+        selectedShuangpin = prefs.getString("shuangpin_scheme", "none") ?: "none"
         selectedLayout = prefs.getString("input_layout", null)
             ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
         selectedTheme = prefs.getString("theme_mode", "system") ?: "system"
@@ -406,6 +411,55 @@ class SettingsActivity : Activity() {
         }
         ctxRow.addView(ctxSwitch)
         imeCard.addView(ctxRow)
+
+        val tradRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        tradRow.addView(TextView(this).apply {
+            text = "繁体中文输出（简 / 繁切换）"
+            textSize = 14f
+            setTextColor(0xFFEFEFEF.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        tradSwitch = Switch(this).apply {
+            isChecked = tradEnabled
+        }
+        tradRow.addView(tradSwitch)
+        imeCard.addView(tradRow)
+
+        imeCard.addView(fieldLabel("双拼方案（26键中文模式生效）"))
+        val spRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(4), 0, dp(4))
+            }
+        }
+        val spOptions = listOf("none" to "全拼", "xiaohe" to "小鹤", "zrm" to "自然码", "mspy" to "微软")
+        val spMap = LinkedHashMap<String, Button>()
+        for ((key, title) in spOptions) {
+            val b = Button(this).apply {
+                text = title
+                isAllCaps = false
+                textSize = 12.5f
+                setPadding(0, 0, 0, 0)
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                }
+                setOnClickListener {
+                    selectedShuangpin = key
+                    refreshShuangpinButtons()
+                }
+            }
+            spMap[key] = b
+            spRow.addView(b)
+        }
+        shuangpinBtns = spMap
+        refreshShuangpinButtons()
+        imeCard.addView(spRow)
 
         imeCard.addView(fieldLabel("默认键盘布局"))
         val layoutRow = LinearLayout(this).apply {
@@ -757,6 +811,10 @@ class SettingsActivity : Activity() {
             ctxSwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
                 .getBoolean("ctx_ai", ctxSwitch.isChecked)
         }
+        if (::tradSwitch.isInitialized) {
+            tradSwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                .getBoolean("traditional_mode", tradSwitch.isChecked)
+        }
     }
 
     private fun currentFormConfig(): AiConfig = AiConfig(
@@ -777,6 +835,8 @@ class SettingsActivity : Activity() {
             .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
             .putBoolean("haptic_enabled", hapticSwitch.isChecked)
             .putBoolean("ctx_ai", ctxSwitch.isChecked)
+            .putBoolean("traditional_mode", tradSwitch.isChecked)
+            .putString("shuangpin_scheme", selectedShuangpin)
             .putString("input_layout", selectedLayout)
             .putBoolean("layout_t9", selectedLayout == "t9")
             .putString("theme_mode", selectedTheme)
@@ -840,6 +900,14 @@ class SettingsActivity : Activity() {
                     Toast.makeText(this, "❌ 导入失败: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    private fun refreshShuangpinButtons() {
+        for ((key, btn) in shuangpinBtns) {
+            val active = (key == selectedShuangpin)
+            btn.background = roundedBg(if (active) 0xFF7C3AED.toInt() else 0xFF2B2B44.toInt(), 8)
+            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
         }
     }
 
