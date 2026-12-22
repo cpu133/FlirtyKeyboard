@@ -27,15 +27,21 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Rename APK
+        run: |
+          VER=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
+          cp app/build/outputs/apk/debug/app-debug.apk "FlirtyKeyboard-$VER.apk"
+          echo "APK_NAME=FlirtyKeyboard-$VER.apk" >> "$GITHUB_ENV"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: FlirtyKeyboard-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.APK_NAME }}
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: APK build ${{ github.run_number }}
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: ${{ env.APK_NAME }}
