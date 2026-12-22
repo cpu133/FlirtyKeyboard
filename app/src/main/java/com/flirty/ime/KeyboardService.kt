@@ -667,6 +667,18 @@ class KeyboardService : InputMethodService() {
         return deleted
     }
 
+    private fun startBackspaceRepeat() {
+        stopBackspaceRepeat()
+        val r = object : Runnable {
+            override fun run() {
+                performBackspace()
+                mainHandler.postDelayed(this, 65L)
+            }
+        }
+        backspaceRunnable = r
+        mainHandler.postDelayed(r, 380L)
+    }
+
     private fun stopBackspaceRepeat() {
         backspaceRunnable?.let { mainHandler.removeCallbacks(it) }
         backspaceRunnable = null
