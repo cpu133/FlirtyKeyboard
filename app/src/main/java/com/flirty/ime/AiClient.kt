@@ -191,7 +191,8 @@ object AiClient {
     }
 
     private fun parseThreeOptions(raw: String, defaultLabels: List<String>): List<Pair<String, String>> {
-        val lines = raw.lineSequence()
+        val stripped = Regex("<think>[\\s\\S]*?</think>").replace(raw, "").trim()
+        val lines = stripped.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toList()
@@ -255,11 +256,11 @@ object AiClient {
                 return null to "AI 请求失败 (HTTP $code)"
             }
             val root = JSONObject(bodyText)
-            val content = root.getJSONArray("choices")
+            val msg = root.getJSONArray("choices")
                 .getJSONObject(0)
                 .getJSONObject("message")
-                .getString("content")
-                .trim()
+            val rawContent = if (msg.isNull("content")) "" else msg.optString("content", "")
+            val content = Regex("<think>[\\s\\S]*?</think>").replace(rawContent, "").trim()
             if (content.isNotEmpty()) {
                 content to null
             } else {
