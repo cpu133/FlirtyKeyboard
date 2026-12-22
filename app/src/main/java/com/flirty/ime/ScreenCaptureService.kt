@@ -22,6 +22,7 @@ import android.util.Base64
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 单次截屏前台服务（兼容 Android 14+ mediaProjection 前台服务要求）：
@@ -41,6 +42,7 @@ class ScreenCaptureService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private val captured = AtomicBoolean(false)
+    private val skippedBlackFrames = AtomicInteger(0)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,10 +69,10 @@ class ScreenCaptureService : Service() {
         ScreenReplyBus.statusText = "📸 正在抓取屏幕…"
         ScreenReplyBus.notifyUpdated()
 
-        // 延迟 300ms 等待系统授权弹窗和键盘完全收起后再截屏
+        // 延迟 550ms 等待系统授权弹窗和键盘完全收起后再截屏（ColorOS 等动画稍慢）
         mainHandler.postDelayed({
             startSingleFrameCapture(resultCode, resultData)
-        }, 300L)
+        }, 550L)
 
         return START_NOT_STICKY
     }
@@ -130,22 +132,21 @@ class ScreenCaptureService : Service() {
             val w = (dm.widthPixels * scale).toInt().coerceAtLeast(320)
             val h = (dm.heightPixels * scale).toInt().coerceAtLeast(480)
 
-            val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
             imageReader = reader
             captured.set(false)
+            skippedBlackFrames.set(0)
 
             reader.setOnImageAvailableListener({ r ->
-                if (!captured.compareAndSet(false, true)) return@setOnImageAvailableListener
+                if (captured.get()) return@setOnImageAvailableListener
                 val image = try {
                     r.acquireLatestImage()
                 } catch (_: Throwable) {
                     null
-                }
-                if (image == null) {
-                    captured.set(false)
-                    return@setOnImageAvailableListener
-                }
-                val base64Jpeg = try {
+                } ?: return@setOnImageAvailableListener
+
+                var cropped: Bitmap? = null
+                try {
                     val plane = image.planes[0]
                     val buffer = plane.buffer
                     val pixelStride = plane.pixelStride
@@ -157,25 +158,45 @@ class ScreenCaptureService : Service() {
                         Bitmap.Config.ARGB_8888
                     )
                     rawBmp.copyPixelsFromBuffer(buffer)
-                    val cropped = Bitmap.createBitmap(rawBmp, 0, 0, w, h)
+                    cropped = Bitmap.createBitmap(rawBmp, 0, 0, w, h)
                     if (cropped !== rawBmp) rawBmp.recycle()
+                } catch (_: Throwable) {
+                    cropped?.recycle()
+                    cropped = null
+                } finally {
+                    image.close()
+                }
+
+                val bmp = cropped ?: return@setOnImageAvailableListener
+                // 跳过刚创建 VirtualDisplay 时常见的全黑空帧（最多跳过 12 帧）
+                if (isMostlyBlack(bmp)) {
+                    bmp.recycle()
+                    skippedBlackFrames.incrementAndGet()
+                    return@setOnImageAvailableListener
+                }
+
+                if (!captured.compareAndSet(false, true)) {
+                    bmp.recycle()
+                    return@setOnImageAvailableListener
+                }
+
+                val base64Jpeg = try {
                     val baos = ByteArrayOutputStream()
-                    cropped.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
                     val fullBytes = baos.toByteArray()
                     // 生成轻量缩略图用于面板回显确认
                     val thumbW = 140
                     val thumbH = (h.toFloat() * thumbW / w).toInt().coerceAtLeast(1)
-                    val thumbBmp = Bitmap.createScaledBitmap(cropped, thumbW, thumbH, true)
+                    val thumbBmp = Bitmap.createScaledBitmap(bmp, thumbW, thumbH, true)
                     val thumbOut = ByteArrayOutputStream()
                     thumbBmp.compress(Bitmap.CompressFormat.JPEG, 65, thumbOut)
                     ScreenReplyBus.lastThumbBytes = thumbOut.toByteArray()
-                    if (thumbBmp !== cropped) thumbBmp.recycle()
-                    cropped.recycle()
+                    if (thumbBmp !== bmp) thumbBmp.recycle()
                     Base64.encodeToString(fullBytes, Base64.NO_WRAP)
-                } catch (e: Throwable) {
+                } catch (_: Throwable) {
                     null
                 } finally {
-                    image.close()
+                    bmp.recycle()
                     releaseCaptureResources()
                 }
 
@@ -197,17 +218,46 @@ class ScreenCaptureService : Service() {
                 mainHandler
             )
 
-            // 超时兜底（若 4 秒内未收到帧则清理退出）
+            // 超时兜底（若 4 秒内未收到有效画面帧则清理退出）
             mainHandler.postDelayed({
                 if (captured.compareAndSet(false, true)) {
                     releaseCaptureResources()
-                    finishWithError("截屏超时，请重试")
+                    val msg = if (skippedBlackFrames.get() > 0) {
+                        "截屏画面全黑（当前界面可能禁止录屏，请用系统截屏后点「🖼️ 选图」）"
+                    } else {
+                        "截屏超时，请重试"
+                    }
+                    finishWithError(msg)
                 }
             }, 4000L)
         } catch (e: Throwable) {
             releaseCaptureResources()
             finishWithError("截屏启动失败: ${e.javaClass.simpleName}")
         }
+    }
+
+    private fun isMostlyBlack(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return true
+        var lit = 0
+        val cols = 8
+        val rows = 8
+        for (r in 1..rows) {
+            val y = (h * r / (rows + 1)).coerceIn(0, h - 1)
+            for (c in 1..cols) {
+                val x = (w * c / (cols + 1)).coerceIn(0, w - 1)
+                val px = bmp.getPixel(x, y)
+                val red = (px shr 16) and 0xFF
+                val green = (px shr 8) and 0xFF
+                val blue = px and 0xFF
+                if (red > 14 || green > 14 || blue > 14) {
+                    lit++
+                    if (lit >= 2) return false
+                }
+            }
+        }
+        return true
     }
 
     private fun sendToVisionModel(base64Jpeg: String) {

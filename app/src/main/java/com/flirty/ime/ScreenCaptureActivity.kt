@@ -3,6 +3,7 @@ package com.flirty.ime
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -21,8 +22,13 @@ class ScreenCaptureActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            mgr.createScreenCaptureIntent()
+        }
         try {
-            startActivityForResult(mgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+            startActivityForResult(captureIntent, REQ_MEDIA_PROJECTION)
         } catch (e: Throwable) {
             Toast.makeText(this, "无法请求截屏权限: ${e.message}", Toast.LENGTH_SHORT).show()
             finishAndRemoveTask()
