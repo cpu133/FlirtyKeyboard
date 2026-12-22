@@ -24,8 +24,33 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
+
+    def ksFilePath = System.getenv("KEYSTORE_FILE")
+    def hasFixedKeystore = ksFilePath != null && new File(ksFilePath).exists()
+
+    signingConfigs {
+        if (hasFixedKeystore) {
+            fixed {
+                storeFile file(ksFilePath)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
-        release { minifyEnabled false }
+        debug {
+            if (hasFixedKeystore) {
+                signingConfig signingConfigs.fixed
+            }
+        }
+        release {
+            minifyEnabled false
+            if (hasFixedKeystore) {
+                signingConfig signingConfigs.fixed
+            }
+        }
     }
 }
 
