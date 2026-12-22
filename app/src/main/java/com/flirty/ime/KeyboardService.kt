@@ -3124,15 +3124,13 @@ class KeyboardService : InputMethodService() {
             setPadding(0, 0, 0, 0)
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(32)).apply {
-                setMargins(0, 0, dp(3), 0)
-            }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(32))
             setOnClickListener {
                 vibrate(this)
                 openSettings()
             }
         })
-        // 收起态隐藏顶栏（Tab 行）；展开/收起开关在回话 Tab 操作行末尾
+        // 收起态隐藏顶栏（Tab 行）；各 Tab 操作行末尾均有 ▴/▾ 开关
         if (!flirtCollapsed) root.addView(topRow)
 
         // 识图后台状态更新监听
@@ -3384,6 +3382,27 @@ class KeyboardService : InputMethodService() {
         }
     }
 
+    /** 统一收起/展开顶栏开关：展开态显示 ▴（向上收起），收起态显示 ▾（向下展开）。 */
+    private fun flirtCollapseToggleBtn(heightPx: Int = -2): Button = Button(this).apply {
+        text = if (flirtCollapsed) "▾" else "▴"
+        isAllCaps = false
+        textSize = 13f
+        includeFontPadding = false
+        setTextColor(palette.textAccent)
+        background = makeKeyBg(palette.funcBg, palette.funcPressed)
+        setPadding(0, if (heightPx == -2) dp(7) else 0, 0, if (heightPx == -2) dp(7) else 0)
+        minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(32), heightPx).apply {
+            setMargins(dp(3), 0, 0, 0)
+        }
+        setOnClickListener {
+            vibrate(this)
+            flirtCollapsed = !flirtCollapsed
+            switchPanel(PanelMode.FLIRT)
+        }
+    }
+
     /** Tab 1：AI 回话（剪贴板回话 + 截屏/选图识图 + 宽敞回复卡片区）。 */
     private fun buildFlirtReplyTab(cfg: AiConfig): View {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -3414,12 +3433,15 @@ class KeyboardService : InputMethodService() {
             }
         }
         val replyBtn = Button(this).apply {
-            text = "📋 剪贴板回复"
+            text = "📋 剪贴回"
             isAllCaps = false
-            textSize = 13f
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
             setTextColor(palette.textPrimary)
             background = makeKeyBg(palette.aiReplyBg, palette.aiReplyPressed)
-            setPadding(dp(4), dp(7), dp(4), dp(7))
+            setPadding(dp(2), dp(7), dp(2), dp(7))
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -3427,13 +3449,16 @@ class KeyboardService : InputMethodService() {
             }
         }
         val screenBtn = Button(this).apply {
-            text = if (ScreenReplyBus.busy) "📸 识图中…" else "📸 截屏回话"
+            text = if (ScreenReplyBus.busy) "📸 识图中" else "📸 截屏回"
             isAllCaps = false
-            textSize = 13f
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
             isEnabled = !ScreenReplyBus.busy
             setTextColor(palette.textPrimary)
             background = makeKeyBg(palette.activeBg, palette.activePressed)
-            setPadding(dp(4), dp(7), dp(4), dp(7))
+            setPadding(dp(2), dp(7), dp(2), dp(7))
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -3445,13 +3470,16 @@ class KeyboardService : InputMethodService() {
             }
         }
         val pickImgBtn = Button(this).apply {
-            text = if (ScreenReplyBus.busy) "🖼️ 识图中…" else "🖼️ 选图回话"
+            text = if (ScreenReplyBus.busy) "🖼️ 识图中" else "🖼️ 选图回"
             isAllCaps = false
-            textSize = 13f
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
             isEnabled = !ScreenReplyBus.busy
             setTextColor(palette.textPrimary)
             background = makeKeyBg(palette.activeBg, palette.activePressed)
-            setPadding(dp(4), dp(7), dp(4), dp(7))
+            setPadding(dp(2), dp(7), dp(2), dp(7))
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
@@ -3492,7 +3520,7 @@ class KeyboardService : InputMethodService() {
                 mainHandler.post {
                     stopTimer()
                     aiBusy = false
-                    replyBtn.text = "📋 剪贴板回复"
+                    replyBtn.text = "📋 剪贴回"
                     replyBtn.setTextColor(palette.textPrimary)
                     replyBtn.isEnabled = true
                     screenBtn.isEnabled = !ScreenReplyBus.busy
@@ -3514,26 +3542,7 @@ class KeyboardService : InputMethodService() {
         opRow.addView(replyBtn)
         opRow.addView(screenBtn)
         opRow.addView(pickImgBtn)
-        // 行末收起/展开开关：收起时隐藏上方两行（Tab 行 + 人设行）
-        opRow.addView(Button(this).apply {
-            text = if (flirtCollapsed) "▴" else "▾"
-            isAllCaps = false
-            textSize = 13f
-            includeFontPadding = false
-            setTextColor(palette.textAccent)
-            background = makeKeyBg(palette.funcBg, palette.funcPressed)
-            setPadding(0, dp(7), 0, dp(7))
-            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(34), -2).apply {
-                setMargins(dp(3), 0, 0, 0)
-            }
-            setOnClickListener {
-                vibrate(this)
-                flirtCollapsed = !flirtCollapsed
-                switchPanel(PanelMode.FLIRT)
-            }
-        })
+        opRow.addView(flirtCollapseToggleBtn())
         wrap.addView(opRow)
 
         val scroll = ScrollView(this).apply {
@@ -3764,6 +3773,7 @@ class KeyboardService : InputMethodService() {
             allBtns.add(bCont)
             btnRow.addView(bCont)
         }
+        btnRow.addView(flirtCollapseToggleBtn())
         wrap.addView(btnRow)
 
         val scroll = ScrollView(this).apply {
@@ -3856,7 +3866,7 @@ class KeyboardService : InputMethodService() {
             })
         }
         catScroll.addView(catRow)
-        wrap.addView(catScroll)
+        if (!flirtCollapsed) wrap.addView(catScroll)
 
         // 2. 固定操作条（收藏页：收录输入框；其他页：AI 换一批）
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -4039,6 +4049,7 @@ class KeyboardService : InputMethodService() {
             }
             barRow.addView(genBtn)
         }
+        barRow.addView(flirtCollapseToggleBtn(dp(28)))
         wrap.addView(barRow)
 
         renderCurrentCategory()
