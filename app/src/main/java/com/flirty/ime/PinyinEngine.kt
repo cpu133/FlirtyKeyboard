@@ -484,8 +484,8 @@ class PinyinEngine(
 
         // 2. 精确词库命中（含模糊音变体）
         val exactWords = words[lower] ?: emptyList()
-        val fuzzyExactWords = if (fuzzyPinyin && exactWords.isEmpty() && n <= 12) {
-            // 仅对较短词做音节级模糊展开查词库
+        // 模糊音展开与精确词并存（cheshi 既出「车市」也出「测试」），仅短串才展开
+        val fuzzyExactWords = if (fuzzyPinyin && n <= 12) {
             expandFuzzyWordLookups(lower)
         } else {
             emptyList()
