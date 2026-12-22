@@ -221,6 +221,64 @@ object AiClient {
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 返回解析为空"
     }
 
+    /** 扩写：把草稿扩展成 3 个更丰满的版本。 */
+    fun expandDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+        val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val role = personaPrompt(cfg.persona)
+        val prompt = """
+            我准备给对方发这句话：「$draft」
+            $role。
+            请保留原意，按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，把这句话扩写成 3 个更丰满、更有画面感的版本，每条 50～80 字，不要解释、不要加引号、不要序号。
+            严格按以下 3 行格式输出：
+            俏皮|扩写内容
+            深情|扩写内容
+            暧昧|扩写内容
+        """.trimIndent()
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        if (raw == null) return emptyList<Pair<String, String>>() to err
+        val parsed = parseThreeOptions(raw, listOf("俏皮", "深情", "暧昧"))
+        return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "扩写结果解析为空"
+    }
+
+    /** 缩写：把草稿压缩成 3 个更短更有力的版本。 */
+    fun shortenDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+        val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val role = personaPrompt(cfg.persona)
+        val prompt = """
+            我准备给对方发这句话：「$draft」
+            $role。
+            请保留原意，按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，把这句话压缩成 3 个不超过 12 字的短版本，要短而有力，不要解释、不要加引号、不要序号。
+            严格按以下 3 行格式输出：
+            精简|缩写内容
+            高冷|缩写内容
+            俏皮|缩写内容
+        """.trimIndent()
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        if (raw == null) return emptyList<Pair<String, String>>() to err
+        val parsed = parseThreeOptions(raw, listOf("精简", "高冷", "俏皮"))
+        return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "缩写结果解析为空"
+    }
+
+    /** 上下文续写：以输入框现有文字为上文，续写 3 个不同走向的后续。 */
+    fun continueDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
+        val tail = if (draft.length > 120) draft.takeLast(120) else draft
+        val tone = flirtLevelPrompt(cfg.flirtLevel)
+        val role = personaPrompt(cfg.persona)
+        val prompt = """
+            我正在输入框里写这句话，写到一半：「$tail」
+            $role。
+            请接着这句话的语境和语气往下续写，按「$tone」（撩骚程度 ${cfg.flirtLevel}/5）的尺度，给出 3 个不同走向的后续（每条 20～40 字，只给续写部分，不要重复上文），不要解释、不要加引号、不要序号。
+            严格按以下 3 行格式输出：
+            顺势|续写内容
+            反转|续写内容
+            暧昧|续写内容
+        """.trimIndent()
+        val (raw, err) = callChat(cfg, prompt, maxTokens = 800)
+        if (raw == null) return emptyList<Pair<String, String>>() to err
+        val parsed = parseThreeOptions(raw, listOf("顺势", "反转", "暧昧"))
+        return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "续写结果解析为空"
+    }
+
     /** 一键中英互译（自动判断中译英或英译中），返回 3 条不同语气译文。 */
     fun translateDraft(cfg: AiConfig, draft: String): Pair<List<Pair<String, String>>, String?> {
         val cjkCount = draft.count { it in '\u4e00'..'\u9fff' }

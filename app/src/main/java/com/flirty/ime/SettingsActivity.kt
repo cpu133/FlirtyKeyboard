@@ -48,6 +48,7 @@ class SettingsActivity : Activity() {
     private lateinit var personaBtns: Map<String, Button>
     private lateinit var fuzzySwitch: Switch
     private lateinit var hapticSwitch: Switch
+    private lateinit var ctxSwitch: Switch
     private var selectedLayout: String = "qwerty"
     private lateinit var layoutBtns: Map<String, Button>
     private var selectedTheme: String = "system"
@@ -70,6 +71,7 @@ class SettingsActivity : Activity() {
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
         val hapticEnabled = prefs.getBoolean("haptic_enabled", true)
+        val ctxAiEnabled = prefs.getBoolean("ctx_ai", false)
         selectedLayout = prefs.getString("input_layout", null)
             ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
         selectedTheme = prefs.getString("theme_mode", "system") ?: "system"
@@ -387,6 +389,23 @@ class SettingsActivity : Activity() {
         }
         hapticRow.addView(hapticSwitch)
         imeCard.addView(hapticRow)
+
+        val ctxRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        ctxRow.addView(TextView(this).apply {
+            text = "上下文联想（AI 续写按钮）"
+            textSize = 14f
+            setTextColor(0xFFEFEFEF.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        ctxSwitch = Switch(this).apply {
+            isChecked = ctxAiEnabled
+        }
+        ctxRow.addView(ctxSwitch)
+        imeCard.addView(ctxRow)
 
         imeCard.addView(fieldLabel("默认键盘布局"))
         val layoutRow = LinearLayout(this).apply {
@@ -734,6 +753,10 @@ class SettingsActivity : Activity() {
             fuzzySwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
                 .getBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
         }
+        if (::ctxSwitch.isInitialized) {
+            ctxSwitch.isChecked = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                .getBoolean("ctx_ai", ctxSwitch.isChecked)
+        }
     }
 
     private fun currentFormConfig(): AiConfig = AiConfig(
@@ -753,6 +776,7 @@ class SettingsActivity : Activity() {
             .edit()
             .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
             .putBoolean("haptic_enabled", hapticSwitch.isChecked)
+            .putBoolean("ctx_ai", ctxSwitch.isChecked)
             .putString("input_layout", selectedLayout)
             .putBoolean("layout_t9", selectedLayout == "t9")
             .putString("theme_mode", selectedTheme)

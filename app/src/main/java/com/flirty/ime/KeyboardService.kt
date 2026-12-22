@@ -96,6 +96,8 @@ class KeyboardService : InputMethodService() {
     private var editSelecting = false
     private var lastDeletedText = ""
     private var lastSpaceTapTime = 0L
+    private var splitMode: Boolean = false
+    private var ctxAiEnabled: Boolean = false
 
     private val pairedPunct: Map<String, String> = mapOf(
         "（" to "（）",
@@ -151,6 +153,8 @@ class KeyboardService : InputMethodService() {
         keyHeightMode = prefs.getString("key_height", "normal") ?: "normal"
         oneHandMode = prefs.getString("one_hand_mode", "off") ?: "off"
         hapticEnabled = prefs.getBoolean("haptic_enabled", true)
+        splitMode = prefs.getBoolean("split_keyboard", false)
+        ctxAiEnabled = prefs.getBoolean("ctx_ai", false)
         lastBackupRestoredAt = prefs.getLong("backup_restored_at", 0L)
         loadRecentEmojis(prefs.getString("recent_emojis", "").orEmpty())
         inputLayout = InputLayout.fromPref(
@@ -2690,6 +2694,12 @@ class KeyboardService : InputMethodService() {
             return
         }
 
+        if (!numberMode && !symbolMode && !t9Mode && splitMode) {
+            buildSplitKeyboard()
+            applyOneHandWrapper()
+            return
+        }
+
         if (!numberMode && !symbolMode && t9Mode) {
             buildT9MainRows()
         } else if (!numberMode && !symbolMode) {
@@ -2858,6 +2868,124 @@ class KeyboardService : InputMethodService() {
 
         keysArea.addView(bottom, LinearLayout.LayoutParams(-1, -2))
         applyOneHandWrapper()
+    }
+
+    /** 拆分键盘：26 键布局拆成左右两半、中间留缝，双拇指分别打字。 */
+    private fun buildSplitKeyboard() {
+        val gap = dp(4)
+        val container = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, gap / 2, 0) }
+        }
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(gap / 2, 0, 0, 0) }
+        }
+        fun letterRow(parent: LinearLayout, chars: String) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for (ch in chars) r.addView(letterKeyView(ch))
+            parent.addView(r, LinearLayout.LayoutParams(-1, -2))
+        }
+        letterRow(leftCol, "qwert")
+        letterRow(leftCol, "asdf")
+        val lastLeft = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        lastLeft.addView(keyButton(
+            label = if (shiftState == ShiftState.LOCKED) "⇪" else "⇧",
+            w = 40, isFunc = true,
+            active = shiftState != ShiftState.OFF, textSp = 15f,
+            textColor = if (shiftState != ShiftState.OFF) palette.textGold else palette.textPrimary
+        ).apply {
+            if (shiftState == ShiftState.LOCKED) background = makeKeyBg(palette.lockedBg, palette.lockedPressed)
+            setOnClickListener {
+                if (composing.isNotEmpty()) commitPinyin()
+                val now = System.currentTimeMillis()
+                shiftState = when (shiftState) {
+                    ShiftState.OFF -> { lastShiftTapTime = now; ShiftState.ONCE }
+                    ShiftState.ONCE -> if (now - lastShiftTapTime <= 350L) ShiftState.LOCKED else ShiftState.OFF
+                    ShiftState.LOCKED -> ShiftState.OFF
+                }
+                buildKeyboard()
+            }
+        })
+        for (ch in "zxc") lastLeft.addView(letterKeyView(ch))
+        leftCol.addView(lastLeft, LinearLayout.LayoutParams(-1, -2))
+
+        letterRow(rightCol, "yuiop")
+        letterRow(rightCol, "ghjkl")
+        val lastRight = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (ch in "vbnm") lastRight.addView(letterKeyView(ch))
+        lastRight.addView(backspaceButton())
+        rightCol.addView(lastRight, LinearLayout.LayoutParams(-1, -2))
+
+        container.addView(leftCol)
+        container.addView(rightCol)
+        keysArea.addView(container, LinearLayout.LayoutParams(-1, -2))
+
+        // 底排：左半 [符 123 ， 空格]，右半 [。 EN ⏎]
+        val bottomLeft = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, gap / 2, 0) }
+        }
+        val bottomRight = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(gap / 2, 0, 0, 0) }
+        }
+        bottomLeft.addView(keyButton(
+            label = "符", w = 36, isFunc = true, active = symbolMode, textSp = 12f,
+            textColor = if (symbolMode) palette.textGold else palette.textPrimary
+        ).apply {
+            setOnClickListener {
+                if (composing.isNotEmpty()) commitPinyin()
+                symbolMode = !symbolMode
+                numberMode = false
+                buildKeyboard()
+            }
+        })
+        bottomLeft.addView(keyButton(
+            label = "123", w = 38, isFunc = true, active = numberMode, textSp = 11f,
+            textColor = if (numberMode) palette.textGold else palette.textPrimary
+        ).apply {
+            setOnClickListener {
+                if (composing.isNotEmpty()) commitPinyin()
+                numberMode = !numberMode
+                symbolMode = false
+                buildKeyboard()
+            }
+        })
+        bottomLeft.addView(punctKeyView(if (englishMode) "," else "，", if (englishMode) "，" else ",", w = 30))
+        bottomLeft.addView(spaceKeyView())
+        bottomRight.addView(punctKeyView(if (englishMode) "." else "。", if (englishMode) "。" else ".", w = 30))
+        bottomRight.addView(keyButton(
+            label = if (englishMode) "EN" else "中", w = 36, isFunc = true, active = englishMode, textSp = 12f,
+            textColor = if (englishMode) palette.textAccent else palette.textPrimary
+        ).apply {
+            setOnClickListener {
+                if (composing.isNotEmpty()) commitPinyin()
+                englishMode = !englishMode
+                symbolMode = false
+                numberMode = false
+                buildKeyboard()
+            }
+        })
+        bottomRight.addView(keyButton("⏎", w = 40, isFunc = true, textSp = 15f).apply {
+            setOnClickListener { handleEnter() }
+        })
+        val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bottomRow.addView(bottomLeft)
+        bottomRow.addView(bottomRight)
+        keysArea.addView(bottomRow, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun buildFlirtPanel(): View {
@@ -3171,6 +3299,78 @@ class KeyboardService : InputMethodService() {
         actionRow.addView(polishBtn)
         actionRow.addView(transBtn)
         col.addView(actionRow)
+
+        // AI 第二排：扩写 / 缩写 /（开启上下文联想后）续写，均以输入框草稿为对象
+        fun draftAiButton(
+            label: String,
+            busy: String,
+            bg: Int,
+            pressed: Int,
+            call: (AiConfig, String) -> Pair<List<Pair<String, String>>, String?>,
+            replaceEditor: Boolean
+        ): Button = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 13.5f
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(bg, pressed)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            setOnClickListener {
+                if (aiBusy) {
+                    Toast.makeText(this@KeyboardService, "AI 正在思考中，请稍候…", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val draft = readCurrentEditorText()
+                if (draft.isEmpty()) {
+                    Toast.makeText(this@KeyboardService, "先在输入框打一句草稿，再点这个按钮", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val liveCfg = AiClient.loadConfig(this@KeyboardService)
+                if (!liveCfg.isConfigured()) {
+                    Toast.makeText(this@KeyboardService, "请先点右上角 ⚙️ 设置填写服务器与 Key", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                aiBusy = true
+                val btn = this
+                btn.text = busy
+                btn.isEnabled = false
+                setAiButtonsEnabled(false)
+                Thread {
+                    val (list, err) = call(liveCfg, draft)
+                    mainHandler.post {
+                        aiBusy = false
+                        btn.text = label
+                        btn.isEnabled = true
+                        setAiButtonsEnabled(true)
+                        if (list.isNotEmpty()) {
+                            renderAiCandidates(list, replaceEditor = replaceEditor)
+                        } else {
+                            Toast.makeText(this@KeyboardService, err ?: "失败，再点一次", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+        val actionRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, 0, 0, dp(4))
+            }
+        }
+        actionRow2.addView(draftAiButton("✍️ 扩写", "扩写中…", palette.aiPolishBg, palette.aiPolishPressed, AiClient::expandDraft, replaceEditor = true))
+        actionRow2.addView(draftAiButton("✂️ 缩写", "缩写中…", palette.aiReplyBg, palette.aiReplyPressed, AiClient::shortenDraft, replaceEditor = true))
+        if (ctxAiEnabled) {
+            actionRow2.addView(draftAiButton("🖋️ 续写", "续写中…", palette.activeBg, palette.activePressed, AiClient::continueDraft, replaceEditor = false))
+        }
+        col.addView(actionRow2)
 
         val visionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3619,6 +3819,18 @@ class KeyboardService : InputMethodService() {
                     updateCandidates()
                 }.apply { textSize = 12f }
             )
+            candidateBar.addView(
+                candButton(
+                    label = if (splitMode) "拆分:开" else "拆分",
+                    textColor = if (splitMode) palette.textGold else palette.textHint
+                ) {
+                    splitMode = !splitMode
+                    getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                        .edit().putBoolean("split_keyboard", splitMode).apply()
+                    buildKeyboard()
+                    updateCandidates()
+                }.apply { textSize = 12f }
+            )
 
             if (!strokeMode) {
                 val fuzzyOn = engine.fuzzyPinyin
@@ -3690,6 +3902,19 @@ class KeyboardService : InputMethodService() {
                     candidateBar.addView(
                         candButton(shortLabel, textColor = palette.textGold) {
                             commitTextAndClear(selectedPrefix.toString() + phrase, trackPrediction = false)
+                        }
+                    )
+                }
+            }
+            // 中英混输：拼音串同时给出英文单词候选，点选直接上屏英文
+            if (!t9Mode && !englishMode && composing.length >= 2 &&
+                composing.all { it in 'a'..'z' }
+            ) {
+                for (eng in EnglishDict.candidates(composing.toString(), 3)) {
+                    candidateBar.addView(
+                        candButton("EN:$eng", textColor = palette.textAccent) {
+                            commitTextAndClear("$eng ", trackPrediction = false)
+                            maybeAutoCapEnglish()
                         }
                     )
                 }
