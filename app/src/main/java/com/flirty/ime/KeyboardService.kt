@@ -3132,53 +3132,8 @@ class KeyboardService : InputMethodService() {
                 openSettings()
             }
         })
-        topRow.addView(Button(this).apply {
-            text = if (flirtCollapsed) "▴" else "▾"
-            isAllCaps = false
-            textSize = 14f
-            includeFontPadding = false
-            setTextColor(palette.textPink)
-            background = makeKeyBg(palette.funcBg, palette.funcPressed)
-            setPadding(0, 0, 0, 0)
-            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(32))
-            setOnClickListener {
-                vibrate(this)
-                flirtCollapsed = !flirtCollapsed
-                switchPanel(PanelMode.FLIRT)
-            }
-        })
-        if (flirtCollapsed) {
-            // 收起态：只留一条展开按钮，把高度让给 AI 结果区
-            val thinBar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(-1, dp(28)).apply {
-                    setMargins(0, 0, 0, dp(4))
-                }
-            }
-            thinBar.addView(Button(this).apply {
-                text = "▴ 展开"
-                isAllCaps = false
-                textSize = 12f
-                includeFontPadding = false
-                setTextColor(palette.textAccent)
-                background = makeKeyBg(palette.funcBg, palette.funcPressed)
-                setPadding(dp(8), 0, dp(8), 0)
-                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(-2, dp(26))
-                setOnClickListener {
-                    vibrate(this)
-                    flirtCollapsed = false
-                    switchPanel(PanelMode.FLIRT)
-                }
-            })
-            root.addView(thinBar)
-        } else {
-            root.addView(topRow)
-        }
+        // 收起态隐藏顶栏（Tab 行）；展开/收起开关在回话 Tab 操作行末尾
+        if (!flirtCollapsed) root.addView(topRow)
 
         // 识图后台状态更新监听
         ScreenReplyBus.onUpdate = {
@@ -3432,7 +3387,8 @@ class KeyboardService : InputMethodService() {
     /** Tab 1：AI 回话（剪贴板回话 + 截屏/选图识图 + 宽敞回复卡片区）。 */
     private fun buildFlirtReplyTab(cfg: AiConfig): View {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        wrap.addView(buildFlirtPersonaRow(cfg))
+        // 收起态连人设行一起隐藏（收起/展开开关在操作行末尾）
+        if (!flirtCollapsed) wrap.addView(buildFlirtPersonaRow(cfg))
 
         val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun renderReplyItems(items: List<Pair<String, String>>) {
@@ -3558,6 +3514,26 @@ class KeyboardService : InputMethodService() {
         opRow.addView(replyBtn)
         opRow.addView(screenBtn)
         opRow.addView(pickImgBtn)
+        // 行末收起/展开开关：收起时隐藏上方两行（Tab 行 + 人设行）
+        opRow.addView(Button(this).apply {
+            text = if (flirtCollapsed) "▴" else "▾"
+            isAllCaps = false
+            textSize = 13f
+            includeFontPadding = false
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(0, dp(7), 0, dp(7))
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(34), -2).apply {
+                setMargins(dp(3), 0, 0, 0)
+            }
+            setOnClickListener {
+                vibrate(this)
+                flirtCollapsed = !flirtCollapsed
+                switchPanel(PanelMode.FLIRT)
+            }
+        })
         wrap.addView(opRow)
 
         val scroll = ScrollView(this).apply {
@@ -3672,7 +3648,8 @@ class KeyboardService : InputMethodService() {
     /** Tab 2：AI 帮写（对当前输入框草稿一键润色 / 互译 / 扩写 / 缩写 / 续写）。 */
     private fun buildFlirtWriteTab(cfg: AiConfig): View {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        wrap.addView(buildFlirtPersonaRow(cfg))
+        // 收起态连人设行一起隐藏（收起/展开开关在操作行末尾）
+        if (!flirtCollapsed) wrap.addView(buildFlirtPersonaRow(cfg))
 
         val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun renderWriteItems(items: List<Pair<String, String>>, replaceEditor: Boolean) {
