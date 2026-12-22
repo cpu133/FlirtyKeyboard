@@ -3,12 +3,14 @@ package com.flirty.ime
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -40,7 +42,7 @@ class KeyboardService : InputMethodService() {
     private lateinit var keysArea: LinearLayout
 
     private enum class ShiftState { OFF, ONCE, LOCKED }
-    private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD }
+    private enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES }
     private enum class InputLayout(val prefValue: String, val label: String) {
         QWERTY("qwerty", "26键全拼"),
         T9("t9", "9键九宫格"),
@@ -73,6 +75,11 @@ class KeyboardService : InputMethodService() {
     private var shiftState = ShiftState.OFF
     private var lastShiftTapTime = 0L
     private var aiBusy = false
+    private var palette: KeyboardPalette = ThemeColors.DARK
+    private var isPasswordField = false
+    private var savedNormalEnglishMode = false
+    private var autoForcedMode = false
+    private var quickPhrases: Map<String, String> = emptyMap()
 
     private var t9SideBar: LinearLayout? = null
     private var multiTapDigit: Char = '\u0000'
@@ -86,6 +93,8 @@ class KeyboardService : InputMethodService() {
     private var flirtTopBtn: Button? = null
     private var emojiTopBtn: Button? = null
     private var clipTopBtn: Button? = null
+    private var expandCandBtn: Button? = null
+    private var hideTopBtn: Button? = null
     private var longPressRunnable: Runnable? = null
     private var keyPopup: PopupWindow? = null
     private var popupRowView: LinearLayout? = null
@@ -104,6 +113,8 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        palette = ThemeColors.resolvePalette(this)
+        quickPhrases = QuickPhrases.load(this)
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         inputLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
@@ -142,6 +153,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun captureCurrentClipboard(): String {
+        if (isPasswordField) return ""
         val text = readClipboard()
         if (text.isNotBlank()) recordClipboardText(text)
         return text
@@ -151,14 +163,14 @@ class KeyboardService : InputMethodService() {
         label: String,
         w: Int,
         textSp: Float = 15f,
-        textColor: Int = 0xFFEFEFEF.toInt(),
+        textColor: Int = palette.textPrimary,
         onClick: () -> Unit
     ): Button = Button(this).apply {
         text = label
         isAllCaps = false
         textSize = textSp
         setTextColor(textColor)
-        background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+        background = makeKeyBg(palette.funcBg, palette.funcPressed)
         setPadding(0, 0, 0, 0)
         minWidth = 0
         minimumWidth = 0
@@ -176,13 +188,14 @@ class KeyboardService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
+        palette = ThemeColors.resolvePalette(this)
         rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF1A1A28.toInt())
+            setBackgroundColor(palette.rootBg)
             setPadding(dp(3), dp(4), dp(3), dp(6))
         }
 
-        // 候选栏 + 收起键
+        // 候选栏 + 展开键 + 收起键
         candidateScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
@@ -200,7 +213,7 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val flirtBtn = topBarButton("撩", w = 38, textSp = 15f, textColor = 0xFFFF6B9A.toInt()) {
+        val flirtBtn = topBarButton("撩", w = 38, textSp = 15f, textColor = palette.textPink) {
             switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
         }
         flirtTopBtn = flirtBtn
@@ -221,21 +234,30 @@ class KeyboardService : InputMethodService() {
         val csParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         topRow.addView(candidateScroll, csParams)
 
+        val expandBtn = topBarButton("▾", w = 34, textSp = 16f, textColor = palette.textAccent) {
+            switchPanel(if (panelMode == PanelMode.CANDIDATES) PanelMode.KEYBOARD else PanelMode.CANDIDATES)
+        }.apply {
+            visibility = View.GONE
+        }
+        expandCandBtn = expandBtn
+        topRow.addView(expandBtn)
+
         val hideBtn = Button(this).apply {
             text = "▼"
             isAllCaps = false
             textSize = 14f
-            setTextColor(0xFF9A9AB0.toInt())
-            background = makeKeyBg(0xFF1A1A28.toInt(), 0xFF33334D.toInt())
+            setTextColor(palette.textHint)
+            background = makeKeyBg(palette.rootBg, palette.funcPressed)
             setPadding(0, 0, 0, 0)
             minWidth = 0
             minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(34))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(34))
             setOnClickListener { requestHideSelf(0) }
         }
+        hideTopBtn = hideBtn
         topRow.addView(hideBtn)
         rootView.addView(topRow, LinearLayout.LayoutParams(-1, dp(38)))
 
@@ -337,7 +359,7 @@ class KeyboardService : InputMethodService() {
         isFunc: Boolean = false,
         active: Boolean = false,
         textSp: Float = 18f,
-        textColor: Int = 0xFFEFEFEF.toInt()
+        textColor: Int = palette.textPrimary
     ): Button = Button(this).apply {
         text = label
         isAllCaps = false
@@ -352,9 +374,9 @@ class KeyboardService : InputMethodService() {
         includeFontPadding = false
         maxLines = 1
         background = when {
-            active -> makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
-            isFunc -> makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
-            else -> makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            active -> makeKeyBg(palette.activeBg, palette.activePressed)
+            isFunc -> makeKeyBg(palette.funcBg, palette.funcPressed)
+            else -> makeKeyBg(palette.keyBg, palette.keyPressed)
         }
         val p = LinearLayout.LayoutParams(
             if (w > 0) dp(w) else 0,
@@ -505,13 +527,13 @@ class KeyboardService : InputMethodService() {
         for ((i, tv) in popupItemViews.withIndex()) {
             if (i == clamped) {
                 tv.background = GradientDrawable().apply {
-                    setColor(0xFF5B5B94.toInt())
+                    setColor(palette.popupHighlight)
                     cornerRadius = radius
                 }
                 tv.setTextColor(0xFFFFFFFF.toInt())
             } else {
                 tv.background = null
-                tv.setTextColor(0xFFD0D0E4.toInt())
+                tv.setTextColor(palette.popupText)
             }
         }
     }
@@ -531,9 +553,9 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
-                setColor(0xFF282842.toInt())
+                setColor(palette.popupBg)
                 cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), 0xFF4C4C78.toInt())
+                setStroke(dp(1), palette.popupStroke)
             }
         }
 
@@ -594,7 +616,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun showPreviewBubble(anchor: View, label: String) {
-        if (label.isEmpty() || !::rootView.isInitialized) return
+        if (isPasswordField || label.isEmpty() || !::rootView.isInitialized) return
         dismissKeyPopup()
 
         val bubbleW = dp(48)
@@ -602,13 +624,13 @@ class KeyboardService : InputMethodService() {
         val tv = TextView(this).apply {
             text = label
             textSize = 24f
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
             background = GradientDrawable().apply {
-                setColor(0xFF3C3C60.toInt())
+                setColor(palette.bubbleBg)
                 cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), 0xFF5A5A8C.toInt())
+                setStroke(dp(1), palette.bubbleStroke)
             }
         }
 
@@ -727,7 +749,7 @@ class KeyboardService : InputMethodService() {
         val hint = keyHints[lowerCh].orEmpty()
 
         val container = FrameLayout(this).apply {
-            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            background = makeKeyBg(palette.keyBg, palette.keyPressed)
             layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
@@ -738,7 +760,7 @@ class KeyboardService : InputMethodService() {
                 TextView(this).apply {
                     text = hint
                     textSize = 9.5f
-                    setTextColor(0xFF8E8EA8.toInt())
+                    setTextColor(palette.textHint)
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                     includeFontPadding = false
                     setPadding(0, dp(2), 0, 0)
@@ -751,7 +773,7 @@ class KeyboardService : InputMethodService() {
             TextView(this).apply {
                 text = displayLetter
                 textSize = 18f
-                setTextColor(0xFFEFEFEF.toInt())
+                setTextColor(palette.textPrimary)
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 includeFontPadding = false
                 setPadding(0, 0, 0, dp(5))
@@ -803,32 +825,49 @@ class KeyboardService : InputMethodService() {
         val showToolIcons = !hasComposing()
         flirtTopBtn?.apply {
             text = if (panelMode == PanelMode.FLIRT) "✕" else "撩"
+            setTextColor(palette.textPink)
             background = if (panelMode == PanelMode.FLIRT) {
-                makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+                makeKeyBg(palette.activeBg, palette.activePressed)
             } else {
-                makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                makeKeyBg(palette.funcBg, palette.funcPressed)
             }
         }
         emojiTopBtn?.apply {
             visibility = if (showToolIcons) View.VISIBLE else View.GONE
             background = if (panelMode == PanelMode.EMOJI) {
-                makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+                makeKeyBg(palette.activeBg, palette.activePressed)
             } else {
-                makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                makeKeyBg(palette.funcBg, palette.funcPressed)
             }
         }
         clipTopBtn?.apply {
             visibility = if (showToolIcons) View.VISIBLE else View.GONE
             background = if (panelMode == PanelMode.CLIPBOARD) {
-                makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+                makeKeyBg(palette.activeBg, palette.activePressed)
             } else {
-                makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                makeKeyBg(palette.funcBg, palette.funcPressed)
             }
+        }
+        expandCandBtn?.apply {
+            visibility = if (hasComposing()) View.VISIBLE else View.GONE
+            text = if (panelMode == PanelMode.CANDIDATES) "▴" else "▾"
+            setTextColor(palette.textAccent)
+            background = if (panelMode == PanelMode.CANDIDATES) {
+                makeKeyBg(palette.activeBg, palette.activePressed)
+            } else {
+                makeKeyBg(palette.funcBg, palette.funcPressed)
+            }
+        }
+        hideTopBtn?.apply {
+            setTextColor(palette.textHint)
+            background = makeKeyBg(palette.rootBg, palette.funcPressed)
         }
     }
 
     private fun switchPanel(target: PanelMode) {
-        if (composing.isNotEmpty()) commitPinyin()
+        val keepComposing = (target == PanelMode.CANDIDATES) ||
+            (panelMode == PanelMode.CANDIDATES && target == PanelMode.KEYBOARD)
+        if (!keepComposing && hasComposing()) commitPinyin()
         stopBackspaceRepeat()
         cancelLongPress()
         dismissKeyPopup()
@@ -856,9 +895,145 @@ class KeyboardService : InputMethodService() {
                 keysArea.removeAllViews()
                 keysArea.addView(buildClipboardPanel(targetHeight))
             }
+            PanelMode.CANDIDATES -> {
+                keysArea.removeAllViews()
+                keysArea.addView(buildExpandedCandidatesPanel(targetHeight))
+            }
         }
         updateTopBarButtons()
         updateCandidates()
+    }
+
+    private fun buildExpandedCandidatesPanel(panelHeight: Int): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, panelHeight)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+        val backBtn = Button(this).apply {
+            text = "▴ 收起候选"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
+            setPadding(0, 0, 0, 0)
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+            setOnClickListener { switchPanel(PanelMode.KEYBOARD) }
+        }
+        header.addView(backBtn)
+        header.addView(backspaceButton().apply {
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(34))
+        })
+        wrapper.addView(header)
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(6))
+        }
+
+        // 快捷短语匹配优先
+        if (!strokeMode && !t9Mode && !isPasswordField && composing.isNotEmpty()) {
+            for (phrase in QuickPhrases.match(quickPhrases, composing.toString())) {
+                col.addView(Button(this).apply {
+                    text = "⚡ $phrase"
+                    isAllCaps = false
+                    textSize = 14.5f
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    setTextColor(palette.textGold)
+                    background = makeKeyBg(palette.keyBg, palette.keyPressed)
+                    minHeight = 0
+                    minimumHeight = 0
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                        setMargins(0, dp(2), 0, dp(2))
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        commitTextAndClear(phrase, trackPrediction = false)
+                        switchPanel(PanelMode.KEYBOARD)
+                    }
+                })
+            }
+        }
+
+        val items: List<Candidate> = when {
+            strokeMode -> strokeEngine.candidates(composing.toString(), limit = 60)
+                .map { Candidate(it, composing.length) }
+            t9Mode && !englishMode -> engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl, limit = 60)
+            else -> engine.candidatesWithSpan(composing.toString(), limit = 60)
+        }
+
+        // 按字长自适应分列：1-2字每行5个，3字以上每行3个
+        val shortItems = items.filter { it.text.length <= 2 }
+        val longItems = items.filter { it.text.length > 2 }
+
+        fun addGrid(list: List<Candidate>, cols: Int) {
+            for (chunk in list.chunked(cols)) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                for (cand in chunk) {
+                    val cell = Button(this).apply {
+                        text = cand.text
+                        isAllCaps = false
+                        textSize = if (cols >= 5) 17f else 14.5f
+                        setTextColor(palette.textPrimary)
+                        background = makeKeyBg(palette.keyBg, palette.keyPressed)
+                        setPadding(dp(4), 0, dp(4), 0)
+                        minWidth = 0
+                        minimumWidth = 0
+                        minHeight = 0
+                        minimumHeight = 0
+                        gravity = Gravity.CENTER
+                        includeFontPadding = false
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            setMargins(dp(2), dp(2), dp(2), dp(2))
+                        }
+                        setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            if (strokeMode) {
+                                commitTextAndClear(cand.text, trackPrediction = true)
+                                switchPanel(PanelMode.KEYBOARD)
+                            } else {
+                                selectCandidate(cand)
+                                if (!hasComposing()) {
+                                    switchPanel(PanelMode.KEYBOARD)
+                                } else {
+                                    switchPanel(PanelMode.CANDIDATES)
+                                }
+                            }
+                        }
+                    }
+                    row.addView(cell)
+                }
+                repeat(cols - chunk.size) {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, dp(40), 1f))
+                }
+                col.addView(row, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+
+        addGrid(longItems, 3)
+        addGrid(shortItems, 5)
+
+        val scroll = ScrollView(this).apply {
+            addView(col)
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        wrapper.addView(scroll)
+        return wrapper
     }
 
     private fun buildEmojiPanel(panelHeight: Int): View {
@@ -875,8 +1050,8 @@ class KeyboardService : InputMethodService() {
             text = "✕ 返回键盘"
             isAllCaps = false
             textSize = 14f
-            setTextColor(0xFF7DD3FC.toInt())
-            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
             setPadding(0, 0, 0, 0)
             minHeight = 0
             minimumHeight = 0
@@ -910,7 +1085,7 @@ class KeyboardService : InputMethodService() {
                         textSize = 22f
                         gravity = Gravity.CENTER
                         includeFontPadding = false
-                        background = makeKeyBg(0x00000000, 0xFF3A3A58.toInt())
+                        background = makeKeyBg(0x00000000, palette.funcPressed)
                         layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                         setOnClickListener {
                             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -935,11 +1110,11 @@ class KeyboardService : InputMethodService() {
                 val cell = TextView(this).apply {
                     text = kao
                     textSize = 13f
-                    setTextColor(0xFFEFEFEF.toInt())
+                    setTextColor(palette.textPrimary)
                     gravity = Gravity.CENTER
                     includeFontPadding = false
                     maxLines = 1
-                    background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
                     layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
                         setMargins(dp(2), dp(2), dp(2), dp(2))
                     }
@@ -978,8 +1153,8 @@ class KeyboardService : InputMethodService() {
             text = "✕ 返回键盘"
             isAllCaps = false
             textSize = 14f
-            setTextColor(0xFF7DD3FC.toInt())
-            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
             setPadding(0, 0, 0, 0)
             minHeight = 0
             minimumHeight = 0
@@ -995,8 +1170,8 @@ class KeyboardService : InputMethodService() {
             text = "清空"
             isAllCaps = false
             textSize = 13f
-            setTextColor(0xFFFF8A8A.toInt())
-            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setTextColor(palette.dangerText)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
             setPadding(0, 0, 0, 0)
             minWidth = 0
             minimumWidth = 0
@@ -1020,7 +1195,7 @@ class KeyboardService : InputMethodService() {
             col.addView(TextView(this).apply {
                 text = "暂无剪贴板记录，复制文本后会自动出现在这里"
                 textSize = 14f
-                setTextColor(0xFF8E8EA8.toInt())
+                setTextColor(palette.textHint)
                 gravity = Gravity.CENTER
                 setPadding(dp(12), dp(36), dp(12), dp(12))
             })
@@ -1036,10 +1211,10 @@ class KeyboardService : InputMethodService() {
                 val textBtn = TextView(this).apply {
                     text = item
                     textSize = 14f
-                    setTextColor(0xFFEFEFEF.toInt())
+                    setTextColor(palette.textPrimary)
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
-                    background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
                     setPadding(dp(10), dp(8), dp(10), dp(8))
                     layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
                         setMargins(0, 0, dp(4), 0)
@@ -1055,8 +1230,8 @@ class KeyboardService : InputMethodService() {
                     text = "撩"
                     isAllCaps = false
                     textSize = 13f
-                    setTextColor(0xFFFF6B9A.toInt())
-                    background = makeKeyBg(0xFF2D2542.toInt(), 0xFF453666.toInt())
+                    setTextColor(palette.textPink)
+                    background = makeKeyBg(palette.aiReplyBg, palette.aiReplyPressed)
                     setPadding(0, 0, 0, 0)
                     minWidth = 0
                     minimumWidth = 0
@@ -1086,10 +1261,10 @@ class KeyboardService : InputMethodService() {
         val btn = TextView(this).apply {
             text = primary
             textSize = 18f
-            setTextColor(0xFFEFEFEF.toInt())
+            setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            background = makeKeyBg(palette.keyBg, palette.keyPressed)
             layoutParams = LinearLayout.LayoutParams(dp(w), dp(46)).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
@@ -1116,10 +1291,10 @@ class KeyboardService : InputMethodService() {
         val btn = TextView(this).apply {
             text = "空格"
             textSize = 14f
-            setTextColor(0xFFEFEFEF.toInt())
+            setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            background = makeKeyBg(palette.keyBg, palette.keyPressed)
             layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
@@ -1275,7 +1450,7 @@ class KeyboardService : InputMethodService() {
             else -> letters.uppercase()
         }
         val container = FrameLayout(this).apply {
-            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            background = makeKeyBg(palette.keyBg, palette.keyPressed)
             layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
@@ -1284,7 +1459,7 @@ class KeyboardService : InputMethodService() {
             TextView(this).apply {
                 text = digit.toString()
                 textSize = 10f
-                setTextColor(0xFF8E8EA8.toInt())
+                setTextColor(palette.textHint)
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 includeFontPadding = false
                 setPadding(0, dp(2), 0, 0)
@@ -1295,7 +1470,7 @@ class KeyboardService : InputMethodService() {
             TextView(this).apply {
                 text = displayLetters
                 textSize = 15.5f
-                setTextColor(0xFFEFEFEF.toInt())
+                setTextColor(palette.textPrimary)
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 includeFontPadding = false
                 setPadding(0, 0, 0, dp(6))
@@ -1342,8 +1517,8 @@ class KeyboardService : InputMethodService() {
                     text = p
                     isAllCaps = false
                     textSize = 17f
-                    setTextColor(0xFFEFEFEF.toInt())
-                    background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                    setTextColor(palette.textPrimary)
+                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
                     setPadding(0, 0, 0, 0)
                     minWidth = 0
                     minimumWidth = 0
@@ -1377,11 +1552,11 @@ class KeyboardService : InputMethodService() {
                 text = syl
                 isAllCaps = false
                 textSize = 13f
-                setTextColor(if (locked) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt())
+                setTextColor(if (locked) palette.textGold else palette.textPrimary)
                 background = if (locked) {
-                    makeKeyBg(0xFF4B4B78.toInt(), 0xFF5D5D90.toInt())
+                    makeKeyBg(palette.activeBg, palette.activePressed)
                 } else {
-                    makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+                    makeKeyBg(palette.funcBg, palette.funcPressed)
                 }
                 setPadding(0, 0, 0, 0)
                 minWidth = 0
@@ -1493,13 +1668,13 @@ class KeyboardService : InputMethodService() {
                 isFunc = true,
                 active = shiftState != ShiftState.OFF,
                 textSp = 17f,
-                textColor = if (shiftState != ShiftState.OFF) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
+                textColor = if (shiftState != ShiftState.OFF) palette.textGold else palette.textPrimary
             ).apply {
                 layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply {
                     setMargins(dp(2), dp(3), dp(2), dp(3))
                 }
                 if (shiftState == ShiftState.LOCKED) {
-                    background = makeKeyBg(0xFF6363A6.toInt(), 0xFF7474BA.toInt())
+                    background = makeKeyBg(palette.lockedBg, palette.lockedPressed)
                 }
                 setOnClickListener {
                     cancelMultiTap(commit = true)
@@ -1640,10 +1815,10 @@ class KeyboardService : InputMethodService() {
         val multiPunct = TextView(this).apply {
             text = "?!、"
             textSize = 16f
-            setTextColor(0xFFEFEFEF.toInt())
+            setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            background = makeKeyBg(0xFF32324A.toInt(), 0xFF4B4B6E.toInt())
+            background = makeKeyBg(palette.keyBg, palette.keyPressed)
             layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
@@ -1735,10 +1910,10 @@ class KeyboardService : InputMethodService() {
                         isFunc = true,
                         active = shiftState != ShiftState.OFF,
                         textSp = 17f,
-                        textColor = if (shiftState != ShiftState.OFF) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
+                        textColor = if (shiftState != ShiftState.OFF) palette.textGold else palette.textPrimary
                     ).apply {
                         if (shiftState == ShiftState.LOCKED) {
-                            background = makeKeyBg(0xFF6363A6.toInt(), 0xFF7474BA.toInt())
+                            background = makeKeyBg(palette.lockedBg, palette.lockedPressed)
                         }
                         setOnClickListener {
                             if (composing.isNotEmpty()) commitPinyin()
@@ -1813,7 +1988,7 @@ class KeyboardService : InputMethodService() {
             isFunc = true,
             active = symbolMode,
             textSp = 14f,
-            textColor = if (symbolMode) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
+            textColor = if (symbolMode) palette.textGold else palette.textPrimary
         ).apply {
             setOnClickListener {
                 if (composing.isNotEmpty()) commitPinyin()
@@ -1830,7 +2005,7 @@ class KeyboardService : InputMethodService() {
             isFunc = true,
             active = numberMode,
             textSp = 13f,
-            textColor = if (numberMode) 0xFFFFD700.toInt() else 0xFFEFEFEF.toInt()
+            textColor = if (numberMode) palette.textGold else palette.textPrimary
         ).apply {
             setOnClickListener {
                 if (composing.isNotEmpty()) commitPinyin()
@@ -1842,7 +2017,7 @@ class KeyboardService : InputMethodService() {
         bottom.addView(nb)
 
         if (t9Mode && !numberMode && !symbolMode) {
-            val switch26 = keyButton("26键", w = 46, isFunc = true, textSp = 13f, textColor = 0xFF7DD3FC.toInt()).apply {
+            val switch26 = keyButton("26键", w = 46, isFunc = true, textSp = 13f, textColor = palette.textAccent).apply {
                 setOnClickListener { toggleT9Layout() }
             }
             bottom.addView(switch26)
@@ -1865,7 +2040,7 @@ class KeyboardService : InputMethodService() {
             isFunc = true,
             active = englishMode,
             textSp = 14f,
-            textColor = if (englishMode) 0xFF7DD3FC.toInt() else 0xFFEFEFEF.toInt()
+            textColor = if (englishMode) palette.textAccent else palette.textPrimary
         ).apply {
             setOnClickListener {
                 if (composing.isNotEmpty()) commitPinyin()
@@ -1904,8 +2079,8 @@ class KeyboardService : InputMethodService() {
             text = "✕ 收起聊骚面板"
             isAllCaps = false
             textSize = 14.5f
-            setTextColor(0xFFFF6B9A.toInt())
-            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setTextColor(palette.textPink)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
             setPadding(0, 0, 0, 0)
             minHeight = 0
             minimumHeight = 0
@@ -1919,8 +2094,8 @@ class KeyboardService : InputMethodService() {
             text = "⚙️ 设置"
             isAllCaps = false
             textSize = 13.5f
-            setTextColor(0xFF7DD3FC.toInt())
-            background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
             setPadding(0, 0, 0, 0)
             minWidth = 0
             minimumWidth = 0
@@ -1950,8 +2125,8 @@ class KeyboardService : InputMethodService() {
                     isAllCaps = false
                     textSize = 14.5f
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                    setTextColor(0xFFFFFFFF.toInt())
-                    background = makeKeyBg(0xFF2F284A.toInt(), 0xFF493E70.toInt())
+                    setTextColor(palette.textPrimary)
+                    background = makeKeyBg(palette.aiCardBg, palette.aiCardPressed)
                     minHeight = 0
                     minimumHeight = 0
                     setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -1985,8 +2160,8 @@ class KeyboardService : InputMethodService() {
             text = "🤖 生成 3 条回复"
             isAllCaps = false
             textSize = 14f
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeKeyBg(0xFF422848.toInt(), 0xFF5D3866.toInt())
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.aiReplyBg, palette.aiReplyPressed)
             setPadding(dp(6), dp(8), dp(6), dp(8))
             minHeight = 0
             minimumHeight = 0
@@ -2034,8 +2209,8 @@ class KeyboardService : InputMethodService() {
             text = "✨ 润色当前输入"
             isAllCaps = false
             textSize = 14f
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeKeyBg(0xFF283A52.toInt(), 0xFF395273.toInt())
+            setTextColor(palette.textPrimary)
+            background = makeKeyBg(palette.aiPolishBg, palette.aiPolishPressed)
             setPadding(dp(6), dp(8), dp(6), dp(8))
             minHeight = 0
             minimumHeight = 0
@@ -2104,7 +2279,7 @@ class KeyboardService : InputMethodService() {
         // 底部版本号
         col.addView(TextView(this).apply {
             text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-            setTextColor(0xFF8A8AA0.toInt())
+            setTextColor(palette.textHint)
             textSize = 11f
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, dp(2))
@@ -2115,7 +2290,7 @@ class KeyboardService : InputMethodService() {
     private fun sectionLabel(t: String) = TextView(this).apply {
         text = t
         textSize = 13f
-        setTextColor(0xFFFF6B9A.toInt())
+        setTextColor(palette.textPink)
         setPadding(dp(4), dp(8), dp(4), dp(2))
     }
 
@@ -2124,8 +2299,8 @@ class KeyboardService : InputMethodService() {
         isAllCaps = false
         textSize = 15f
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        setTextColor(0xFFEFEFEF.toInt())
-        background = makeKeyBg(0xFF25253A.toInt(), 0xFF3A3A58.toInt())
+        setTextColor(palette.textPrimary)
+        background = makeKeyBg(palette.funcBg, palette.funcPressed)
         minHeight = 0
         minimumHeight = 0
         setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -2194,8 +2369,13 @@ class KeyboardService : InputMethodService() {
         composing.clear()
         sessionPinyin.clear()
         t9LockedSyl = ""
-        lastCommitted = if (trackPrediction) text else ""
-        updateT9SideBar()
+        lastCommitted = if (trackPrediction && !isPasswordField) text else ""
+        if (panelMode == PanelMode.CANDIDATES) {
+            panelMode = PanelMode.KEYBOARD
+            buildKeyboard()
+        } else {
+            updateT9SideBar()
+        }
         updateCandidates()
     }
 
@@ -2205,11 +2385,11 @@ class KeyboardService : InputMethodService() {
         if (consumed >= curPy.length) {
             val finalText = selectedPrefix.toString() + cand.text
             val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString().ifEmpty { curPy }
-            engine.recordSelection(fullPy, finalText, lastCommitted)
+            if (!isPasswordField) engine.recordSelection(fullPy, finalText, lastCommitted)
             commitTextAndClear(finalText, trackPrediction = true)
         } else {
             val consumedPy = curPy.substring(0, consumed)
-            if (!t9Mode) engine.recordSelection(consumedPy, cand.text)
+            if (!t9Mode && !isPasswordField) engine.recordSelection(consumedPy, cand.text)
             selectedPrefix.append(cand.text)
             composing.delete(0, consumed)
             t9LockedSyl = ""
@@ -2230,9 +2410,17 @@ class KeyboardService : InputMethodService() {
         if (composing.isEmpty()) {
             val finalText = selectedPrefix.toString()
             val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString()
-            if (fullPy.isNotEmpty()) engine.recordSelection(fullPy, finalText, lastCommitted)
+            if (fullPy.isNotEmpty() && !isPasswordField) engine.recordSelection(fullPy, finalText, lastCommitted)
             commitTextAndClear(finalText, trackPrediction = true)
             return
+        }
+        // 精确快捷短语优先上屏
+        if (!t9Mode && !isPasswordField) {
+            val exactQuick = quickPhrases[composing.toString().lowercase()]
+            if (exactQuick != null) {
+                commitTextAndClear(selectedPrefix.toString() + exactQuick, trackPrediction = false)
+                return
+            }
         }
         val best = if (t9Mode && !englishMode) {
             engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl).firstOrNull()
@@ -2241,7 +2429,7 @@ class KeyboardService : InputMethodService() {
         }
         val finalText = selectedPrefix.toString() + (best?.text ?: composing.toString())
         val fullPy = if (t9Mode && !englishMode) "" else sessionPinyin.toString().ifEmpty { composing.toString() }
-        engine.recordSelection(fullPy, finalText, lastCommitted)
+        if (!isPasswordField) engine.recordSelection(fullPy, finalText, lastCommitted)
         commitTextAndClear(finalText, trackPrediction = true)
     }
 
@@ -2254,13 +2442,14 @@ class KeyboardService : InputMethodService() {
                 PanelMode.FLIRT -> "💘 聊骚模式：点下方弹药，或点 ✕ 返回"
                 PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
                 PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「撩」回话"
+                PanelMode.CANDIDATES -> null
                 PanelMode.KEYBOARD -> null
             }
             if (hintText != null) {
                 val hint = TextView(this).apply {
                     text = hintText
                     textSize = 13f
-                    setTextColor(0xFF9A9AB0.toInt())
+                    setTextColor(palette.textHint)
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(8), 0, dp(8), 0)
                 }
@@ -2271,21 +2460,21 @@ class KeyboardService : InputMethodService() {
             // 键盘空闲态：提供布局切换（26键 / 9键 / 笔画）+ 模糊音开关 + 联想/常用字
             if (inputLayout != InputLayout.QWERTY) {
                 candidateBar.addView(
-                    candButton("26键", textColor = 0xFF7DD3FC.toInt()) {
+                    candButton("26键", textColor = palette.textAccent) {
                         switchInputLayout(InputLayout.QWERTY, enableEnglish = false)
                     }.apply { textSize = 12f }
                 )
             }
             if (inputLayout != InputLayout.T9) {
                 candidateBar.addView(
-                    candButton("9键", textColor = 0xFF7DD3FC.toInt()) {
+                    candButton("9键", textColor = palette.textAccent) {
                         switchInputLayout(InputLayout.T9, enableEnglish = false)
                     }.apply { textSize = 12f }
                 )
             }
             if (inputLayout != InputLayout.STROKE) {
                 candidateBar.addView(
-                    candButton("笔画", textColor = 0xFF7DD3FC.toInt()) {
+                    candButton("笔画", textColor = palette.textAccent) {
                         switchInputLayout(InputLayout.STROKE, enableEnglish = false)
                     }.apply { textSize = 12f }
                 )
@@ -2296,7 +2485,7 @@ class KeyboardService : InputMethodService() {
                 candidateBar.addView(
                     candButton(
                         label = if (fuzzyOn) "模糊:开" else "模糊:关",
-                        textColor = if (fuzzyOn) 0xFFFFD700.toInt() else 0xFF8E8EA8.toInt()
+                        textColor = if (fuzzyOn) palette.textGold else palette.textHint
                     ) {
                         engine.fuzzyPinyin = !engine.fuzzyPinyin
                         Toast.makeText(
@@ -2316,7 +2505,7 @@ class KeyboardService : InputMethodService() {
             }
             for (p in idleWords) {
                 candidateBar.addView(
-                    candButton(p, textColor = 0xFFEFEFEF.toInt()) {
+                    candButton(p, textColor = palette.textPrimary) {
                         if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted)
                         commitTextAndClear(p, trackPrediction = true)
                     }
@@ -2329,7 +2518,7 @@ class KeyboardService : InputMethodService() {
         if (strokeMode) {
             val strokeDisplay = strokeEngine.formatStrokes(composing.toString())
             candidateBar.addView(
-                candButton(strokeDisplay, textColor = 0xFF7DD3FC.toInt()) {
+                candButton(strokeDisplay, textColor = palette.textAccent) {
                     commitTextAndClear(strokeDisplay, trackPrediction = false)
                 }
             )
@@ -2348,12 +2537,23 @@ class KeyboardService : InputMethodService() {
         }
         // 组合原文预览（点击可直接上屏当前组合原文）
         candidateBar.addView(
-            candButton(rawDisplay, textColor = 0xFF7DD3FC.toInt()) {
+            candButton(rawDisplay, textColor = palette.textAccent) {
                 commitTextAndClear(rawDisplay, trackPrediction = false)
             }
         )
 
         if (composing.isNotEmpty()) {
+            // 快捷短语（常用语）优先展示
+            if (!t9Mode && !isPasswordField) {
+                for (phrase in QuickPhrases.match(quickPhrases, composing.toString())) {
+                    val shortLabel = if (phrase.length > 14) "⚡${phrase.take(14)}…" else "⚡$phrase"
+                    candidateBar.addView(
+                        candButton(shortLabel, textColor = palette.textGold) {
+                            commitTextAndClear(selectedPrefix.toString() + phrase, trackPrediction = false)
+                        }
+                    )
+                }
+            }
             val cands = if (t9Mode && !englishMode) {
                 engine.t9CandidatesWithSpan(composing.toString(), t9LockedSyl)
             } else {
@@ -2368,14 +2568,14 @@ class KeyboardService : InputMethodService() {
 
     private fun candButton(
         label: String,
-        textColor: Int = 0xFFEFEFEF.toInt(),
+        textColor: Int = palette.textPrimary,
         click: () -> Unit
     ) = Button(this).apply {
         text = label
         isAllCaps = false
         textSize = 16f
         setTextColor(textColor)
-        background = makeKeyBg(0x00000000, 0xFF33334D.toInt())
+        background = makeKeyBg(0x00000000, palette.funcPressed)
         minWidth = 0
         minimumWidth = 0
         minHeight = 0
@@ -2399,21 +2599,101 @@ class KeyboardService : InputMethodService() {
         t9LockedSyl = ""
         lastCommitted = ""
         lastContext = ""
-        // 同步设置页可能修改过的模糊音与布局偏好
+
+        // 同步设置页偏好（主题、模糊音、默认布局、快捷短语）
+        val newPalette = ThemeColors.resolvePalette(this)
+        val themeChanged = newPalette != palette
+        palette = newPalette
+        quickPhrases = QuickPhrases.load(this)
+
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         engine.fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", engine.fuzzyPinyin)
         val savedLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
             prefs.getBoolean("layout_t9", false)
         )
-        val layoutChanged = savedLayout != inputLayout
-        inputLayout = savedLayout
-        if ((panelMode != PanelMode.KEYBOARD || layoutChanged) && ::keysArea.isInitialized) {
+
+        // 根据输入框 inputType 自动适配数字/密码/邮箱/网址模式 + 密码隐私保护
+        val inputType = attribute?.inputType ?: 0
+        val klass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val password = (klass == InputType.TYPE_CLASS_TEXT && variation in listOf(
+            InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        )) || (klass == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        val numeric = klass == InputType.TYPE_CLASS_NUMBER ||
+            klass == InputType.TYPE_CLASS_PHONE ||
+            klass == InputType.TYPE_CLASS_DATETIME
+        val asciiField = klass == InputType.TYPE_CLASS_TEXT && variation in listOf(
+            InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+        )
+
+        val prevLayout = inputLayout
+        val prevNumber = numberMode
+        val prevSymbol = symbolMode
+        val prevEnglish = englishMode
+
+        if (password || numeric || asciiField) {
+            if (!autoForcedMode) {
+                savedNormalEnglishMode = englishMode
+                autoForcedMode = true
+            }
+            isPasswordField = password
+            numberMode = numeric
+            symbolMode = false
+            if (password && !numeric) {
+                englishMode = true
+                inputLayout = InputLayout.QWERTY
+            } else if (asciiField) {
+                englishMode = true
+                inputLayout = InputLayout.QWERTY
+            } else {
+                inputLayout = savedLayout
+            }
+        } else {
+            isPasswordField = false
+            if (autoForcedMode) {
+                englishMode = savedNormalEnglishMode
+                numberMode = false
+                symbolMode = false
+                autoForcedMode = false
+            }
+            inputLayout = savedLayout
+        }
+
+        val needRebuild = themeChanged ||
+            panelMode != PanelMode.KEYBOARD ||
+            prevLayout != inputLayout ||
+            prevNumber != numberMode ||
+            prevSymbol != symbolMode ||
+            prevEnglish != englishMode
+
+        if (::rootView.isInitialized && themeChanged) {
+            rootView.setBackgroundColor(palette.rootBg)
+        }
+        if (needRebuild && ::keysArea.isInitialized) {
             panelMode = PanelMode.KEYBOARD
             buildKeyboard()
         }
         updateTopBarButtons()
         updateCandidates()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val newPalette = ThemeColors.resolvePalette(this)
+        if (newPalette != palette) {
+            palette = newPalette
+            if (::rootView.isInitialized) rootView.setBackgroundColor(palette.rootBg)
+            if (::keysArea.isInitialized) {
+                if (panelMode == PanelMode.KEYBOARD) buildKeyboard() else switchPanel(panelMode)
+            }
+            updateTopBarButtons()
+            updateCandidates()
+        }
     }
 
     override fun onFinishInput() {

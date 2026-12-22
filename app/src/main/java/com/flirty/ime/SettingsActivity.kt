@@ -39,6 +39,10 @@ class SettingsActivity : Activity() {
     private lateinit var fuzzySwitch: Switch
     private var selectedLayout: String = "qwerty"
     private lateinit var layoutBtns: Map<String, Button>
+    private var selectedTheme: String = "system"
+    private lateinit var themeBtns: Map<String, Button>
+    private val quickPhrases = LinkedHashMap<String, String>()
+    private lateinit var phraseListContainer: LinearLayout
     private lateinit var testBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,6 +53,9 @@ class SettingsActivity : Activity() {
         val fuzzyEnabled = prefs.getBoolean("fuzzy_pinyin", false)
         selectedLayout = prefs.getString("input_layout", null)
             ?: if (prefs.getBoolean("layout_t9", false)) "t9" else "qwerty"
+        selectedTheme = prefs.getString("theme_mode", "system") ?: "system"
+        quickPhrases.clear()
+        quickPhrases.putAll(QuickPhrases.load(this))
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(0xFF141420.toInt())
@@ -268,7 +275,101 @@ class SettingsActivity : Activity() {
         layoutBtns = btnMap
         refreshLayoutButtons()
         imeCard.addView(layoutRow)
+
+        imeCard.addView(fieldLabel("键盘主题"))
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(4), 0, dp(4))
+            }
+        }
+        val themeOptions = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色")
+        val tMap = LinkedHashMap<String, Button>()
+        for ((key, title) in themeOptions) {
+            val b = Button(this).apply {
+                text = title
+                isAllCaps = false
+                textSize = 13f
+                setPadding(0, 0, 0, 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    selectedTheme = key
+                    refreshThemeButtons()
+                }
+            }
+            tMap[key] = b
+            themeRow.addView(b)
+        }
+        themeBtns = tMap
+        refreshThemeButtons()
+        imeCard.addView(themeRow)
         root.addView(imeCard)
+
+        // 卡片 4：快捷短语 / 常用语（Text Expansion）
+        val phraseCard = cardContainer()
+        phraseCard.addView(cardTitle("⚡ 快捷短语（常用语）"))
+        phraseCard.addView(helperNote("输入快捷码（如 yx / dz / dh）时，候选栏首位直接展开为完整内容"))
+
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(0, dp(4), 0, dp(4))
+            }
+        }
+        val codeInput = styledEditText("", "快捷码如 yx", InputType.TYPE_CLASS_TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(92), -2).apply {
+                setMargins(0, 0, dp(6), 0)
+            }
+        }
+        val valInput = styledEditText("", "展开内容（邮箱/地址/话术）", InputType.TYPE_CLASS_TEXT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(0, 0, dp(6), 0)
+            }
+        }
+        val addBtn = Button(this).apply {
+            text = "添加"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = roundedBg(0xFF3A3A60.toInt(), 8)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0
+            minimumWidth = 0
+            layoutParams = LinearLayout.LayoutParams(-2, dp(42))
+            setOnClickListener {
+                val c = codeInput.text.toString().trim().lowercase()
+                val v = valInput.text.toString().trim()
+                if (c.isEmpty() || v.isEmpty()) {
+                    Toast.makeText(this@SettingsActivity, "请填写快捷码和展开内容", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                quickPhrases[c] = v
+                QuickPhrases.save(this@SettingsActivity, quickPhrases)
+                codeInput.setText("")
+                valInput.setText("")
+                refreshQuickPhraseList()
+            }
+        }
+        addRow.addView(codeInput)
+        addRow.addView(valInput)
+        addRow.addView(addBtn)
+        phraseCard.addView(addRow)
+
+        phraseListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        phraseCard.addView(phraseListContainer)
+        refreshQuickPhraseList()
+        root.addView(phraseCard)
 
         // 操作按钮行
         val btnRow = LinearLayout(this).apply {
@@ -369,7 +470,9 @@ class SettingsActivity : Activity() {
             .putBoolean("fuzzy_pinyin", fuzzySwitch.isChecked)
             .putString("input_layout", selectedLayout)
             .putBoolean("layout_t9", selectedLayout == "t9")
+            .putString("theme_mode", selectedTheme)
             .apply()
+        QuickPhrases.save(this, quickPhrases)
         return cfg
     }
 
@@ -378,6 +481,58 @@ class SettingsActivity : Activity() {
             val active = (key == selectedLayout)
             btn.background = roundedBg(if (active) 0xFFE04D80.toInt() else 0xFF2B2B44.toInt(), 8)
             btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
+        }
+    }
+
+    private fun refreshThemeButtons() {
+        for ((key, btn) in themeBtns) {
+            val active = (key == selectedTheme)
+            btn.background = roundedBg(if (active) 0xFF2563EB.toInt() else 0xFF2B2B44.toInt(), 8)
+            btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFC8C8DC.toInt())
+        }
+    }
+
+    private fun refreshQuickPhraseList() {
+        phraseListContainer.removeAllViews()
+        if (quickPhrases.isEmpty()) {
+            phraseListContainer.addView(helperNote("暂无快捷短语，添加后打字输入快捷码即可一键展开"))
+            return
+        }
+        for ((code, content) in quickPhrases.toList()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(0xFF282840.toInt(), 8)
+                setPadding(dp(10), dp(6), dp(6), dp(6))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                    setMargins(0, dp(3), 0, dp(3))
+                }
+            }
+            row.addView(TextView(this).apply {
+                text = "$code  →  $content"
+                textSize = 13.5f
+                setTextColor(0xFFEFEFEF.toInt())
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            })
+            row.addView(Button(this).apply {
+                text = "删除"
+                isAllCaps = false
+                textSize = 12f
+                setTextColor(0xFFFF8A8A.toInt())
+                background = roundedBg(0xFF3A2838.toInt(), 6)
+                setPadding(dp(8), 0, dp(8), 0)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                layoutParams = LinearLayout.LayoutParams(-2, dp(30))
+                setOnClickListener {
+                    quickPhrases.remove(code)
+                    QuickPhrases.save(this@SettingsActivity, quickPhrases)
+                    refreshQuickPhraseList()
+                }
+            })
+            phraseListContainer.addView(row)
         }
     }
 
