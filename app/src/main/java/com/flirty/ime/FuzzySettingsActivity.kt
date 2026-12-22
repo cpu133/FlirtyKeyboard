@@ -16,6 +16,8 @@ class FuzzySettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = 0xFF1E1E30.toInt()
+        window.navigationBarColor = 0xFF141420.toInt()
 
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
         val masterEnabled = prefs.getBoolean("fuzzy_pinyin", false)

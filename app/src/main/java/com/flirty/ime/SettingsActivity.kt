@@ -1,6 +1,7 @@
 package com.flirty.ime
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -61,6 +62,8 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = 0xFF141420.toInt()
+        window.navigationBarColor = 0xFF141420.toInt()
 
         val cfg = AiClient.loadConfig(this)
         selectedPersona = cfg.persona
@@ -162,12 +165,61 @@ class SettingsActivity : Activity() {
         serverCard.addView(keyRow)
 
         serverCard.addView(fieldLabel("模型名称 (Model)"))
+        val modelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         modelInput = styledEditText(
             initial = cfg.model,
             hint = AiClient.DEFAULT_MODEL,
             inputType = InputType.TYPE_CLASS_TEXT
-        )
-        serverCard.addView(modelInput)
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(0, dp(4), dp(6), dp(10))
+            }
+        }
+        lateinit var fetchModelsBtn: Button
+        fetchModelsBtn = Button(this).apply {
+            text = "获取模型"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(0xFF7DD3FC.toInt())
+            background = roundedBg(0xFF2D2D46.toInt(), 8)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0
+            minimumWidth = 0
+            layoutParams = LinearLayout.LayoutParams(-2, dp(42)).apply {
+                setMargins(0, dp(4), 0, dp(10))
+            }
+            setOnClickListener {
+                val cur = currentFormConfig()
+                if (cur.server.isBlank()) {
+                    Toast.makeText(this@SettingsActivity, "请先填写服务器地址", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                fetchModelsBtn.isEnabled = false
+                fetchModelsBtn.text = "获取中…"
+                Thread {
+                    val (models, err) = AiClient.fetchModels(cur)
+                    mainHandler.post {
+                        fetchModelsBtn.isEnabled = true
+                        fetchModelsBtn.text = "获取模型"
+                        if (models.isNotEmpty()) {
+                            showModelPickerDialog(models)
+                        } else {
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                err ?: "未获取到可用模型",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+        modelRow.addView(modelInput)
+        modelRow.addView(fetchModelsBtn)
+        serverCard.addView(modelRow)
 
         urlPreview = TextView(this).apply {
             textSize = 11.5f
@@ -841,6 +893,23 @@ class SettingsActivity : Activity() {
             })
             phraseListContainer.addView(row)
         }
+    }
+
+    private fun showModelPickerDialog(models: List<String>) {
+        val current = modelInput.text.toString().trim()
+        var chosenIdx = models.indexOf(current).let { if (it >= 0) it else 0 }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("选择模型（共 ${models.size} 个）")
+            .setSingleChoiceItems(models.toTypedArray(), chosenIdx) { _, which ->
+                chosenIdx = which
+            }
+            .setPositiveButton("确认") { _, _ ->
+                val picked = models.getOrNull(chosenIdx) ?: return@setPositiveButton
+                modelInput.setText(picked)
+                Toast.makeText(this, "已选择模型：$picked", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun refreshUrlPreview() {

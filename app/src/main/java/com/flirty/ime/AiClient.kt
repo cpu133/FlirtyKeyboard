@@ -48,6 +48,17 @@ data class AiConfig(
         }
         return "${withScheme.substring(0, schemeIdx + 3)}$finalHost$finalPath"
     }
+
+    /** 根据当前配置推导出 OpenAI 兼容的 /v1/models 列表地址。 */
+    fun resolvedModelsUrl(): String {
+        val chatUrl = resolvedUrl()
+        if (chatUrl.isEmpty()) return ""
+        return when {
+            chatUrl.endsWith("/chat/completions") -> chatUrl.removeSuffix("/chat/completions") + "/models"
+            chatUrl.endsWith("/v1") -> "$chatUrl/models"
+            else -> chatUrl.trimEnd('/') + "/models"
+        }
+    }
 }
 
 /**
@@ -269,6 +280,55 @@ object AiClient {
         if (raw == null) return emptyList<Pair<String, String>>() to err
         val parsed = parseThreeOptions(raw, listOf("温柔", "幽默", "直球"))
         return if (parsed.isNotEmpty()) parsed to null else emptyList<Pair<String, String>>() to "AI 识图返回解析为空"
+    }
+
+    /** 从 OpenAI 兼容服务端拉取可用模型列表（GET /v1/models）。 */
+    fun fetchModels(cfg: AiConfig): Pair<List<String>, String?> {
+        val urlStr = cfg.resolvedModelsUrl()
+        if (urlStr.isEmpty()) return emptyList<String>() to "请先填写服务器地址"
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 15000
+                if (cfg.apiKey.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bodyText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return emptyList<String>() to "获取模型失败 (HTTP $code)"
+            }
+            val root = JSONObject(bodyText)
+            val ids = LinkedHashSet<String>()
+            val dataArr = root.optJSONArray("data")
+            if (dataArr != null) {
+                for (i in 0 until dataArr.length()) {
+                    val item = dataArr.optJSONObject(i)
+                    val id = item?.optString("id", "").orEmpty().trim()
+                    if (id.isNotEmpty()) ids.add(id)
+                }
+            }
+            val modelsArr = root.optJSONArray("models")
+            if (modelsArr != null) {
+                for (i in 0 until modelsArr.length()) {
+                    val item = modelsArr.optJSONObject(i)
+                    val id = item?.optString("id", "").orEmpty().ifEmpty {
+                        item?.optString("name", "").orEmpty()
+                    }.trim()
+                    if (id.isNotEmpty()) ids.add(id)
+                }
+            }
+            if (ids.isNotEmpty()) ids.toList() to null
+            else emptyList<String>() to "服务端未返回模型列表"
+        } catch (e: Throwable) {
+            emptyList<String>() to "获取模型异常: ${e.javaClass.simpleName} ${e.message.orEmpty().take(40)}"
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     /** 测试 AI 连接是否正常。 */
