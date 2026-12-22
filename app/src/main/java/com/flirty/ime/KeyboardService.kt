@@ -3184,9 +3184,11 @@ class KeyboardService : InputMethodService() {
             setOnClickListener {
                 if (composing.isNotEmpty()) commitPinyin()
                 englishMode = !englishMode
+                if (!englishMode) shiftState = ShiftState.OFF
                 symbolMode = false
                 numberMode = false
                 buildKeyboard()
+                if (englishMode) maybeAutoCapEnglish()
             }
         }
         bottom.addView(lb)
@@ -3305,9 +3307,11 @@ class KeyboardService : InputMethodService() {
             setOnClickListener {
                 if (composing.isNotEmpty()) commitPinyin()
                 englishMode = !englishMode
+                if (!englishMode) shiftState = ShiftState.OFF
                 symbolMode = false
                 numberMode = false
                 buildKeyboard()
+                if (englishMode) maybeAutoCapEnglish()
             }
         })
         bottomRight.addView(keyButton("⏎", w = 40, isFunc = true, textSp = 15f).apply {
@@ -5039,13 +5043,18 @@ class KeyboardService : InputMethodService() {
             inputLayout = savedLayout
         }
 
+        val prevShift = shiftState
+        if (!englishMode && shiftState != ShiftState.OFF) {
+            shiftState = ShiftState.OFF
+        }
         val needRebuild = themeChanged ||
             sizingChanged ||
             panelMode != PanelMode.KEYBOARD ||
             prevLayout != inputLayout ||
             prevNumber != numberMode ||
             prevSymbol != symbolMode ||
-            prevEnglish != englishMode
+            prevEnglish != englishMode ||
+            prevShift != shiftState
 
         if (::rootView.isInitialized && themeChanged) {
             rootView.setBackgroundColor(palette.rootBg)
