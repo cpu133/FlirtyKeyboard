@@ -80,7 +80,13 @@ class KeyboardService : InputMethodService() {
     internal val selectedPrefixSimp = StringBuilder()
     internal val sessionPinyin = StringBuilder()
     internal var sessionDirty = false
+    internal var prevCommitted = ""
     internal var lastCommitted = ""
+        set(value) {
+            field = value
+            if (value.isEmpty()) prevCommitted = ""
+        }
+    internal var voiceLangOverride = ""
     internal var panelMode = PanelMode.KEYBOARD
     internal var lastContext = ""
     internal var englishMode = false
@@ -90,7 +96,12 @@ class KeyboardService : InputMethodService() {
     internal var inputLayout = InputLayout.QWERTY
     internal val t9Mode: Boolean get() = inputLayout == InputLayout.T9
     internal val strokeMode: Boolean get() = inputLayout == InputLayout.STROKE
+    internal val t9LockedSyls = ArrayList<String>(2)
     internal var t9LockedSyl = ""
+        set(value) {
+            field = value
+            if (value.isEmpty()) t9LockedSyls.clear()
+        }
     internal var shiftState = ShiftState.OFF
     internal var lastShiftTapTime = 0L
     internal var aiBusy = false
@@ -2640,8 +2651,15 @@ class KeyboardService : InputMethodService() {
         sessionPinyin.clear()
         sessionDirty = false
         t9LockedSyl = ""
+        t9LockedSyls.clear()
         if (!preserveUndo) clearUndoStack()
-        lastCommitted = if (trackPrediction && !isPasswordField) predictionKey else ""
+        if (trackPrediction && !isPasswordField && predictionKey.isNotEmpty()) {
+            prevCommitted = lastCommitted
+            lastCommitted = predictionKey
+        } else {
+            prevCommitted = ""
+            lastCommitted = ""
+        }
         if (panelMode == PanelMode.CANDIDATES) {
             refreshExpandedCandidates = null
             panelMode = PanelMode.KEYBOARD
@@ -2665,9 +2683,9 @@ class KeyboardService : InputMethodService() {
                         engine.recordT9Selection(curPy, cand.text)
                     }
                     if (!sessionDirty && sessionPinyin.isNotEmpty()) {
-                        engine.recordT9Selection(sessionPinyin.toString(), finalSimp, lastCommitted)
+                        engine.recordT9Selection(sessionPinyin.toString(), finalSimp, lastCommitted, prevCommitted)
                     } else if (selectedPrefixSimp.isEmpty()) {
-                        engine.recordT9Selection(curPy, cand.text, lastCommitted)
+                        engine.recordT9Selection(curPy, cand.text, lastCommitted, prevCommitted)
                     }
                 } else {
                     val curLearnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
@@ -2684,9 +2702,9 @@ class KeyboardService : InputMethodService() {
                         } else {
                             sessionPinyin.toString().replace("'", "")
                         }
-                        engine.recordSelection(fullPy, finalSimp, lastCommitted)
+                        engine.recordSelection(fullPy, finalSimp, lastCommitted, prevCommitted)
                     } else if (selectedPrefixSimp.isEmpty()) {
-                        engine.recordSelection(curLearnPy, cand.text, lastCommitted)
+                        engine.recordSelection(curLearnPy, cand.text, lastCommitted, prevCommitted)
                     }
                 }
             }

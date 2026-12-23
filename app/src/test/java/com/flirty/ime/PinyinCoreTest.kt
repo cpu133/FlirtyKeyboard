@@ -208,4 +208,25 @@ class PinyinCoreTest {
         val best = c.buildBestT9Sentence("64426", "", emptyMap(), t9Words, fuzzyEnabled = false, rules = emptySet())
         assertEquals("泥嚎", best)
     }
+
+    @Test
+    fun typoHandlesN9ExactSwapAndVowelFinalExpansion() {
+        val c = PinyinCore(dict)
+        c.updateWords(
+            mapOf(
+                "woxihuanni" to listOf(WordEntry("我喜欢你", 12000)),
+                "xihuan" to listOf(WordEntry("喜欢", 12000)),
+                "shenme" to listOf(WordEntry("什么", 12000)),
+                "nihao" to listOf(WordEntry("你好", 12000))
+            )
+        )
+        // n=10 相邻交换命中精确词（即使 n>8 不走 DP fallback，精确词仍 O(1) 命中）
+        val n10Swap = c.correctTypoCandidates("woxihunani", fuzzyEnabled = false, rules = emptySet(), swapWordsOnly = false)
+        assertTrue("我喜欢你" in n10Swap)
+        // 漏韵母恢复：xihun -> xihuan、shenm -> shenme
+        assertTrue("喜欢" in c.correctTypoCandidates("xihun", fuzzyEnabled = false, rules = emptySet()))
+        assertTrue("什么" in c.correctTypoCandidates("shenm", fuzzyEnabled = false, rules = emptySet()))
+        // 单字母元音互换：nehao -> nihao
+        assertTrue("你好" in c.correctTypoCandidates("nehao", fuzzyEnabled = false, rules = emptySet()))
+    }
 }

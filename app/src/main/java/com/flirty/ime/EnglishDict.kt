@@ -166,6 +166,35 @@ object EnglishDict {
         }
     }
 
+    /** 高频英文下一词搭配联想（用于 EN 模式下选词后的空闲候选栏）。 */
+    private val nextWordBigrams: Map<String, List<String>> = mapOf(
+        "thank" to listOf("you", "god"),
+        "thanks" to listOf("for", "a", "so"),
+        "good" to listOf("morning", "night", "luck", "job", "idea", "time"),
+        "see" to listOf("you", "ya", "later"),
+        "how" to listOf("are", "about", "much", "long", "is"),
+        "are" to listOf("you", "we", "they"),
+        "i" to listOf("am", "love", "think", "will", "have", "want"),
+        "you" to listOf("are", "can", "know", "want", "too"),
+        "let" to listOf("me", "us", "it"),
+        "happy" to listOf("birthday", "new", "to"),
+        "nice" to listOf("to", "day", "work"),
+        "talk" to listOf("to", "later", "about"),
+        "on" to listOf("my", "the", "time"),
+        "in" to listOf("the", "a", "my"),
+        "looking" to listOf("forward", "for", "at"),
+        "no" to listOf("problem", "worries", "way"),
+        "of" to listOf("course", "the", "my"),
+        "love" to listOf("you", "it", "this"),
+        "miss" to listOf("you", "u")
+    )
+
+    fun nextWordPredictions(lastWord: String, limit: Int = 6): List<String> {
+        val key = lastWord.trim().lowercase()
+        if (key.isEmpty()) return emptyList()
+        return nextWordBigrams[key]?.take(limit) ?: emptyList()
+    }
+
     /** 清空全部个人自学习英文词。 */
     fun clearUserWords(ctx: Context) {
         synchronized(userWords) {

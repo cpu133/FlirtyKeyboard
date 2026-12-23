@@ -175,6 +175,9 @@ class PinyinEngine(
     /** 动态下一词联想：prevWord -> { nextWord -> count } */
     private val userBigrams = HashMap<String, MutableMap<String, Int>>()
 
+    /** 上下文三元联想："prev2|prev1" -> { nextWord -> count }（上限 200 组） */
+    private val userTrigrams = HashMap<String, MutableMap<String, Int>>()
+
     /** 个人词频后台防抖落盘执行器（1.5s 合并写盘，避免每次选词全量序列化 JSON）。 */
     private val persistExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "PinyinUserDictSaver").apply { isDaemon = true }
@@ -472,6 +475,24 @@ class PinyinEngine(
             }
         } catch (_: Throwable) {
         }
+        try {
+            val rawTg = prefs.getString("user_trigrams_json", null)
+            synchronized(userTrigrams) {
+                if (clearFirst) userTrigrams.clear()
+                if (!rawTg.isNullOrBlank()) {
+                    val root = JSONObject(rawTg)
+                    for (ctx in root.keys()) {
+                        val inner = root.getJSONObject(ctx)
+                        val map = userTrigrams.getOrPut(ctx) { HashMap() }
+                        for (w in inner.keys()) {
+                            val loaded = inner.getInt(w)
+                            map[w] = if (clearFirst) loaded else (map[w] ?: 0) + loaded
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
         bumpVersion()
     }
 
@@ -577,16 +598,36 @@ class PinyinEngine(
                     }
                 }.toString()
             }
+            val tgSnapshot = synchronized(userTrigrams) {
+                val entries = if (userTrigrams.size > 200) {
+                    userTrigrams.entries.sortedByDescending { e -> e.value.values.sum() }.take(200)
+                } else {
+                    userTrigrams.entries.toList()
+                }
+                JSONObject().apply {
+                    for ((ctx, map) in entries) {
+                        val inner = JSONObject()
+                        val topNext = if (map.size > 4) {
+                            map.entries.sortedByDescending { it.value }.take(4)
+                        } else {
+                            map.entries.toList()
+                        }
+                        for ((w, cnt) in topNext) inner.put(w, cnt)
+                        put(ctx, inner)
+                    }
+                }.toString()
+            }
             prefs.edit()
                 .putString("user_freq_json", snapshot)
                 .putString("user_bigrams_json", bgSnapshot)
+                .putString("user_trigrams_json", tgSnapshot)
                 .apply()
         } catch (_: Throwable) {
         }
     }
 
-    /** 记录用户选词，用于个人词频自学习与动态联想（均持久化）。 */
-    fun recordSelection(pinyin: String, word: String, prevWord: String = "") {
+    /** 记录用户选词，用于个人词频自学习与动态二元/三元联想（均持久化）。 */
+    fun recordSelection(pinyin: String, word: String, prevWord: String = "", prevPrevWord: String = "") {
         var dirty = false
         val key = pinyin.lowercase().trim()
         if (key.isNotEmpty() && word.isNotEmpty() && word.length <= 16) {
@@ -603,6 +644,14 @@ class PinyinEngine(
                 map[word] = (map[word] ?: 0) + 1
             }
             dirty = true
+            val p2 = prevPrevWord.trim()
+            if (p2.isNotEmpty() && p2.length <= 8) {
+                val tgKey = "$p2|$prev"
+                synchronized(userTrigrams) {
+                    val map = userTrigrams.getOrPut(tgKey) { HashMap() }
+                    map[word] = (map[word] ?: 0) + 1
+                }
+            }
         }
         if (dirty) {
             bumpVersion()
@@ -611,10 +660,10 @@ class PinyinEngine(
     }
 
     /** 记录 9 键 T9 选词，复用持久化个人词频表（键名 t9:<digits>）与上下文联想。 */
-    fun recordT9Selection(digits: String, word: String, prevWord: String = "") {
+    fun recordT9Selection(digits: String, word: String, prevWord: String = "", prevPrevWord: String = "") {
         val clean = digits.filter { it in '2'..'9' }
         val key = if (clean.isNotEmpty()) "t9:$clean" else ""
-        recordSelection(key, word, prevWord)
+        recordSelection(key, word, prevWord, prevPrevWord)
     }
 
     private fun userCandidatesFor(pinyin: String): List<String> = synchronized(userFreq) {
@@ -622,12 +671,19 @@ class PinyinEngine(
         map.entries.sortedByDescending { it.value }.map { it.key }
     }
 
-    /** 根据刚上屏的字/词，返回下一词联想候选。 */
-    fun nextWordPredictions(lastCommitted: String, limit: Int = 8): List<String> {
+    /** 根据刚上屏的字/词（可选前序词实现 Trigram 联想），返回下一词联想候选。 */
+    fun nextWordPredictions(lastCommitted: String, limit: Int = 8, prevWord: String = ""): List<String> {
         val s = lastCommitted.trim()
         if (s.isEmpty()) return emptyList()
         val out = LinkedHashSet<String>()
-        // 1. 动态用户联想优先
+        // 0. 动态用户 Trigram 联想最优先（双词上下文）
+        val p2 = prevWord.trim()
+        if (p2.isNotEmpty()) {
+            synchronized(userTrigrams) {
+                userTrigrams["$p2|$s"]?.entries?.sortedByDescending { it.value }?.forEach { out.add(it.key) }
+            }
+        }
+        // 1. 动态用户 Bigram 联想优先
         synchronized(userBigrams) {
             userBigrams[s]?.entries?.sortedByDescending { it.value }?.forEach { out.add(it.key) }
             if (s.length > 1) {
@@ -1096,7 +1152,13 @@ class PinyinEngine(
                 for ((_, entry) in subPairs.take(2)) addCand(entry.word, len)
             }
             if (lock.isNotEmpty() && lock.length <= n) {
+                // 支持双音节锁定前缀的分段选词（整词/K-Best 优先，单音节兜底）
+                core.wordTexts(lock).take(4).forEach { addCand(it, lock.length) }
                 lookupSyllableChars(lock)?.take(8)?.forEach { addCand(it.toString(), lock.length) }
+                if (result.size < limit && lock.length >= 2) {
+                    core.buildKBestSentences(lock, fuzzyPinyin, enabledFuzzyRules, k = 2)
+                        .forEach { addCand(it, lock.length) }
+                }
             } else {
                 for (len in minOf(6, n - 1) downTo 1) {
                     val syls = t9Syllables[digits.substring(0, len)] ?: continue

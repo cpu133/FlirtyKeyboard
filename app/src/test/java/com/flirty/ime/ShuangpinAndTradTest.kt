@@ -82,4 +82,11 @@ class ShuangpinAndTradTest {
         assertEquals("yáng gē", ToneAnnotator.annotate("阳哥", "yange"))
         assertEquals(null, ToneAnnotator.annotate("三个字", "sangezi"))
     }
+
+    @Test
+    fun englishDictNextWordPredictions() {
+        assertTrue("you" in EnglishDict.nextWordPredictions("thank"))
+        assertTrue("morning" in EnglishDict.nextWordPredictions("Good"))
+        assertTrue(EnglishDict.nextWordPredictions("").isEmpty())
+    }
 }

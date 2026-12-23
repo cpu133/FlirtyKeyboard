@@ -131,9 +131,10 @@ internal fun KeyboardService.beginSpeechListening() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     })
 
+    val targetLang = voiceLangOverride.ifEmpty { if (englishMode) "en-US" else "zh-CN" }
     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (englishMode) "en-US" else "zh-CN")
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     }
@@ -251,6 +252,26 @@ internal fun KeyboardService.buildVoicePanel(panelHeight: Int): View {
             }
         }
     }
+    val curLang = voiceLangOverride.ifEmpty { if (englishMode) "en-US" else "zh-CN" }
+    val langBtn = Button(this).apply {
+        text = if (curLang.startsWith("en")) "🌐 EN" else "🌐 中文"
+        isAllCaps = false
+        textSize = 13f
+        setTextColor(palette.textGold)
+        background = makeKeyBg(palette.funcBg, palette.funcPressed)
+        setPadding(dp(8), 0, dp(8), 0)
+        minWidth = 0; minimumWidth = 0
+        layoutParams = LinearLayout.LayoutParams(-2, dp(42)).apply {
+            setMargins(0, 0, dp(4), 0)
+        }
+        setOnClickListener {
+            val active = voiceLangOverride.ifEmpty { if (englishMode) "en-US" else "zh-CN" }
+            voiceLangOverride = if (active.startsWith("en")) "zh-CN" else "en-US"
+            text = if (voiceLangOverride.startsWith("en")) "🌐 EN" else "🌐 中文"
+            beginSpeechListening()
+        }
+    }
+    btnRow.addView(langBtn)
     btnRow.addView(cancelBtn)
     btnRow.addView(retryBtn)
     btnRow.addView(doneBtn)

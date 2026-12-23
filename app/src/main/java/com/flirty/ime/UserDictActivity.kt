@@ -2,6 +2,7 @@ package com.flirty.ime
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -17,9 +18,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.io.IOException
 
-/** 个人自学习词库管理页：支持按关键词检索、单条删除与一键清空中文/英文个人词频。 */
+/** 个人自学习词库管理页：支持检索、手动新增、单条删除、清空以及纯词库独立导入/导出（不含 API Key）。 */
 class UserDictActivity : Activity() {
+
+    companion object {
+        private const val REQ_EXPORT_DICT = 2001
+        private const val REQ_IMPORT_DICT = 2002
+    }
 
     private data class CnEntry(val pinyin: String, val word: String, val freq: Int)
 
@@ -111,6 +118,49 @@ class UserDictActivity : Activity() {
         tabRow.addView(tabCnBtn)
         tabRow.addView(tabEnBtn)
         root.addView(tabRow)
+
+        // 手动新增 + 独立词库导入/导出工具行
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(16), dp(2), dp(16), dp(6))
+        }
+        actionRow.addView(Button(this).apply {
+            text = "+ 新增词条"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(0xFFFFFFFF.toInt())
+            background = roundedBg(0xFF1F6F5B.toInt(), 8)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+            setOnClickListener { showAddWordDialog() }
+        })
+        actionRow.addView(Button(this).apply {
+            text = "📤 导出词库"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(0xFFE2E8F0.toInt())
+            background = roundedBg(0xFF2E4057.toInt(), 8)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(dp(4), 0, dp(4), 0)
+            }
+            setOnClickListener { launchExportDict() }
+        })
+        actionRow.addView(Button(this).apply {
+            text = "📥 导入词库"
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(0xFFE2E8F0.toInt())
+            background = roundedBg(0xFF3A3A60.toInt(), 8)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(dp(4), 0, 0, 0)
+            }
+            setOnClickListener { launchImportDict() }
+        })
+        root.addView(actionRow)
 
         // 搜索框
         val searchBox = EditText(this).apply {
@@ -223,6 +273,7 @@ class UserDictActivity : Activity() {
                     prefs.edit()
                         .remove("user_freq_json")
                         .remove("user_bigrams_json")
+                        .remove("user_trigrams_json")
                         .putLong("backup_restored_at", System.currentTimeMillis())
                         .apply()
                 } else {
@@ -343,6 +394,168 @@ class UserDictActivity : Activity() {
             setOnClickListener { onDelete() }
         })
         listContainer.addView(row)
+    }
+
+    private fun showAddWordDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        if (activeTab == 0) {
+            val pyInput = EditText(this).apply {
+                hint = "拼音（小写字母，如 yange）"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                isSingleLine = true
+            }
+            val wordInput = EditText(this).apply {
+                hint = "词条（如 阳哥）"
+                inputType = InputType.TYPE_CLASS_TEXT
+                isSingleLine = true
+            }
+            box.addView(pyInput)
+            box.addView(wordInput)
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("新增中文个人词条")
+                .setView(box)
+                .setPositiveButton("保存") { _, _ ->
+                    val py = pyInput.text.toString().trim().lowercase().replace("'", "")
+                    val word = wordInput.text.toString().trim()
+                    if (py.isEmpty() || !py.all { it in 'a'..'z' }) {
+                        Toast.makeText(this, "请输入有效小写拼音（仅 a-z）", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    if (word.isEmpty() || word.length > 16) {
+                        Toast.makeText(this, "词条长度须在 1–16 字之间", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    addCnEntry(py, word)
+                    Toast.makeText(this, "已新增「$word」($py)", Toast.LENGTH_SHORT).show()
+                    reloadDataCache()
+                    refreshList()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        } else {
+            val enInput = EditText(this).apply {
+                hint = "英文词条（2–32 字符，如 Antigravity）"
+                inputType = InputType.TYPE_CLASS_TEXT
+                isSingleLine = true
+            }
+            box.addView(enInput)
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("新增英文个人词条")
+                .setView(box)
+                .setPositiveButton("保存") { _, _ ->
+                    val word = enInput.text.toString().trim()
+                    if (word.length !in 2..32 || !word.any { it in 'a'..'z' || it in 'A'..'Z' }) {
+                        Toast.makeText(this, "请输入 2–32 位有效英文词条", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    EnglishDict.recordWord(this, word)
+                    getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+                        .edit().putLong("backup_restored_at", System.currentTimeMillis()).apply()
+                    Toast.makeText(this, "已新增英文词「$word」", Toast.LENGTH_SHORT).show()
+                    reloadDataCache()
+                    refreshList()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+    }
+
+    private fun addCnEntry(py: String, word: String) {
+        val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        val raw = prefs.getString("user_freq_json", null)
+        try {
+            val root = if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+            val inner = root.optJSONObject(py) ?: JSONObject().also { root.put(py, it) }
+            val nextCnt = maxOf(inner.optInt(word, 0) + 1, 5)
+            inner.put(word, nextCnt)
+            prefs.edit()
+                .putString("user_freq_json", root.toString())
+                .putLong("backup_restored_at", System.currentTimeMillis())
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchExportDict() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "flirty_user_dict.json")
+        }
+        try {
+            startActivityForResult(intent, REQ_EXPORT_DICT)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchImportDict() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+        }
+        try {
+            startActivityForResult(intent, REQ_IMPORT_DICT)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
+        val dictKeys = listOf("user_freq_json", "user_bigrams_json", "user_trigrams_json", "en_user_words_json")
+        when (requestCode) {
+            REQ_EXPORT_DICT -> {
+                try {
+                    val obj = JSONObject()
+                    obj.put("schema_version", 1)
+                    obj.put("type", "flirty_user_dict")
+                    for (k in dictKeys) {
+                        prefs.getString(k, null)?.let { obj.put(k, it) }
+                    }
+                    val os = contentResolver.openOutputStream(uri) ?: throw IOException("无法打开导出文件流")
+                    os.use { it.write(obj.toString(2).toByteArray(Charsets.UTF_8)) }
+                    Toast.makeText(this, "✅ 个人词库已独立导出（不含配置与密钥）", Toast.LENGTH_SHORT).show()
+                } catch (e: Throwable) {
+                    Toast.makeText(this, "❌ 导出失败: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            REQ_IMPORT_DICT -> {
+                try {
+                    val input = contentResolver.openInputStream(uri) ?: throw IOException("无法打开导入文件流")
+                    val raw = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val obj = JSONObject(raw)
+                    var count = 0
+                    val ed = prefs.edit()
+                    for (k in dictKeys) {
+                        val v = obj.optString(k, "")
+                        if (v.isNotBlank()) {
+                            ed.putString(k, v)
+                            count++
+                        }
+                    }
+                    if (count == 0) {
+                        Toast.makeText(this, "❌ 文件中未发现个人词库数据", Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    ed.putLong("backup_restored_at", System.currentTimeMillis()).apply()
+                    EnglishDict.loadUserWords(this)
+                    reloadDataCache()
+                    refreshList()
+                    Toast.makeText(this, "✅ 个人词库已导入并生效", Toast.LENGTH_SHORT).show()
+                } catch (e: Throwable) {
+                    Toast.makeText(this, "❌ 导入失败: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun dp(v: Int) = (resources.displayMetrics.density * v).toInt()

@@ -178,41 +178,68 @@ internal fun KeyboardService.updateT9SideBar() {
         return
     }
 
-    // 输入 T9 数字时，左侧栏动态切换为匹配的拼音音节筛选列表
-    val syls = engine.t9LeadingSyllables(composing.toString(), limit = 6)
+    // 输入 T9 数字时，左侧栏动态切换为匹配的拼音音节筛选列表（支持 1–2 个连续音节锁定）
+    while (t9LockedSyls.isNotEmpty() && t9LockedSyl.length > composing.length) {
+        t9LockedSyls.removeAt(t9LockedSyls.lastIndex)
+        t9LockedSyl = t9LockedSyls.joinToString("")
+    }
     val col = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
     }
-    for (syl in syls) {
-        val locked = (syl == t9LockedSyl)
+    // 先展示已锁定的音节（点击可逐级取消锁定）
+    for (idx in t9LockedSyls.indices) {
+        val lockedSyl = t9LockedSyls[idx]
         val chip = Button(this).apply {
-            text = syl
+            text = "✓$lockedSyl"
             isAllCaps = false
-            textSize = 13f
-            setTextColor(if (locked) palette.textGold else palette.textPrimary)
-            background = if (locked) {
-                makeKeyBg(palette.activeBg, palette.activePressed)
-            } else {
-                makeKeyBg(palette.funcBg, palette.funcPressed)
-            }
+            textSize = 12.5f
+            setTextColor(palette.textGold)
+            background = makeKeyBg(palette.activeBg, palette.activePressed)
             setPadding(0, 0, 0, 0)
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
             gravity = Gravity.CENTER
             includeFontPadding = false
-            layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(34)).apply {
                 setMargins(dp(2), dp(2), dp(2), dp(2))
             }
             setOnClickListener {
                 vibrate(this)
-                t9LockedSyl = if (t9LockedSyl == syl) "" else syl
+                while (t9LockedSyls.size > idx) t9LockedSyls.removeAt(t9LockedSyls.lastIndex)
+                t9LockedSyl = t9LockedSyls.joinToString("")
                 updateT9SideBar()
                 updateCandidates()
             }
         }
         col.addView(chip)
+    }
+    // 若锁定数 < 2 且仍有未锁数字，继续列出下一段合法音节供二级锁定
+    if (t9LockedSyls.size < 2 && t9LockedSyl.length < composing.length) {
+        val remDigits = composing.substring(t9LockedSyl.length)
+        val syls = engine.t9LeadingSyllables(remDigits, limit = 6)
+        for (syl in syls) {
+            val chip = Button(this).apply {
+                text = syl
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(palette.textPrimary)
+                background = makeKeyBg(palette.funcBg, palette.funcPressed)
+                setPadding(0, 0, 0, 0)
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(-1, dp(34)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+                setOnClickListener {
+                    vibrate(this)
+                    t9LockedSyls.add(syl)
+                    t9LockedSyl = t9LockedSyls.joinToString("")
+                    updateT9SideBar()
+                    updateCandidates()
+                }
+            }
+            col.addView(chip)
+        }
     }
     val scroll = ScrollView(this).apply {
         isVerticalScrollBarEnabled = false
@@ -289,6 +316,7 @@ internal fun KeyboardService.buildT9MainRows() {
                 sessionPinyin.clear()
                 sessionDirty = false
                 t9LockedSyl = ""
+                t9LockedSyls.clear()
                 syncComposingToEditor()
                 updateT9SideBar()
                 updateCandidates()

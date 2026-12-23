@@ -235,16 +235,22 @@ internal fun KeyboardService.updateCandidates() {
         )
 
         val idleWords = when {
-            lastCommitted.isNotEmpty() -> engine.nextWordPredictions(lastCommitted)
+            englishMode && lastCommitted.isNotEmpty() -> EnglishDict.nextWordPredictions(lastCommitted)
+            lastCommitted.isNotEmpty() -> engine.nextWordPredictions(lastCommitted, prevWord = prevCommitted)
             strokeMode -> strokeEngine.idleSuggestions
-            else -> emptyList()
+            englishMode -> listOf("I", "you", "the", "OK", "thanks", "yes", "no", "good")
+            else -> listOf("我", "你", "好", "在", "是", "的", "不", "了", "哈哈", "好的", "嗯", "谢谢")
         }
         for (p in idleWords) {
-            val displayP = maybeTraditional(p)
+            val displayP = if (englishMode) p else maybeTraditional(p)
             candidateBar.addView(
                 candButton(displayP, textColor = palette.textPrimary) {
-                    if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted)
-                    commitTextAndClear(displayP, trackPrediction = true, predictionKey = p)
+                    if (englishMode) {
+                        commitTextAndClear("$displayP ", trackPrediction = true, predictionKey = p)
+                    } else {
+                        if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted, prevCommitted)
+                        commitTextAndClear(displayP, trackPrediction = true, predictionKey = p)
+                    }
                 }
             )
         }
@@ -320,7 +326,7 @@ internal fun KeyboardService.updateCandidates() {
                         if (removed) updateCandidates()
                     }) {
                         if (!isPasswordField) EnglishDict.recordWord(this, eng)
-                        commitTextAndClear("$eng ", trackPrediction = false)
+                        commitTextAndClear("$eng ", trackPrediction = true, predictionKey = eng)
                         lastSpaceTapTime = System.currentTimeMillis()
                         maybeAutoCapEnglish()
                     }

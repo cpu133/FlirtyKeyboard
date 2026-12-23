@@ -484,6 +484,35 @@ class PinyinCore(
                     if (out.size >= 4) return out.toList()
                 }
             }
+            // P1.3 纠错扩展：单字母元音互换 + 常见漏韵母/尾音恢复（仅查精确词，O(n) HashMap）
+            val vowels = "aeiou"
+            for (i in 0 until n) {
+                val orig = arr[i]
+                if (orig !in vowels) continue
+                for (v in vowels) {
+                    if (v == orig) continue
+                    arr[i] = v
+                    words[String(arr)]?.take(2)?.map { it.word }?.forEach { out.add(it) }
+                    if (out.size >= 4) {
+                        arr[i] = orig
+                        return out.toList()
+                    }
+                }
+                arr[i] = orig
+            }
+            val finalExpansions = arrayOf(
+                "un" to "uan", "an" to "ang", "en" to "eng", "in" to "ing",
+                "o" to "uo", "u" to "ua", "i" to "ie", "m" to "me"
+            )
+            for ((shortF, longF) in finalExpansions) {
+                var idx = lower.indexOf(shortF)
+                while (idx >= 0) {
+                    val fixed = lower.substring(0, idx) + longF + lower.substring(idx + shortF.length)
+                    words[fixed]?.take(2)?.map { it.word }?.forEach { out.add(it) }
+                    if (out.size >= 4) return out.toList()
+                    idx = lower.indexOf(shortF, idx + 1)
+                }
+            }
         }
         return out.toList()
     }
