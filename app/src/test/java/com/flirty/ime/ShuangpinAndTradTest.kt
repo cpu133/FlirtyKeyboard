@@ -11,10 +11,14 @@ class ShuangpinAndTradTest {
     )
 
     @Test
-    fun xiaoheDecodesNiHao() {
-        val res = Shuangpin.decodeDetailed(ShuangpinScheme.XIAOHE, "nihk", validSyllables)
-        assertEquals("ni'hao", res.decoded)
-        assertTrue(res.allDecoded)
+    fun xiaoheAndZrmDecodeNiHao() {
+        val xh = Shuangpin.decodeDetailed(ShuangpinScheme.XIAOHE, "nihc", validSyllables)
+        assertEquals("ni'hao", xh.decoded)
+        assertTrue(xh.allDecoded)
+
+        val zrm = Shuangpin.decodeDetailed(ShuangpinScheme.ZRM, "nihk", validSyllables)
+        assertEquals("ni'hao", zrm.decoded)
+        assertTrue(zrm.allDecoded)
     }
 
     @Test
