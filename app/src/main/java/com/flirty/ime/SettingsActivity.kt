@@ -912,7 +912,10 @@ class SettingsActivity : Activity() {
             REQ_EXPORT_BACKUP -> {
                 try {
                     val obj = JSONObject()
+                    obj.put("schema_version", 1)
                     for ((k, v) in prefs.all) {
+                        // 默认脱敏：不将明文 API Key 写入普通备份文件
+                        if (k == "ai_key") continue
                         when (v) {
                             null -> Unit
                             is Set<*> -> {
@@ -928,28 +931,35 @@ class SettingsActivity : Activity() {
                             else -> obj.put(k, v)
                         }
                     }
-                    contentResolver.openOutputStream(uri)?.use { out ->
+                    val os = contentResolver.openOutputStream(uri)
+                        ?: throw java.io.IOException("无法打开导出文件流")
+                    os.use { out ->
                         out.write(obj.toString(2).toByteArray(Charsets.UTF_8))
                     }
-                    Toast.makeText(this, "✅ 备份导出成功", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "✅ 备份导出成功（已自动隐藏 API Key）", Toast.LENGTH_SHORT).show()
                 } catch (e: Throwable) {
                     Toast.makeText(this, "❌ 导出失败: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
             REQ_IMPORT_BACKUP -> {
                 try {
-                    val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
-                        ?.use { it.readText() }.orEmpty()
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw java.io.IOException("无法打开备份文件流")
+                    val raw = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val obj = JSONObject(raw)
                     if (obj.length() == 0) {
                         Toast.makeText(this, "❌ 备份文件为空", Toast.LENGTH_LONG).show()
                         return
                     }
+                    val existingApiKey = prefs.getString("ai_key", null)
                     val editor = prefs.edit().clear()
                     val floatKeys = setOf("ai_temp")
                     val intKeys = setOf("ai_flirt_level")
                     val longKeys = setOf("backup_restored_at")
+                    var importedApiKey = false
                     for (k in obj.keys()) {
+                        if (k == "schema_version") continue
+                        if (k == "ai_key") importedApiKey = true
                         val v = obj.get(k)
                         when {
                             v is JSONObject && v.optString("__type") == "string_set" -> {
@@ -978,6 +988,9 @@ class SettingsActivity : Activity() {
                             v is Double -> editor.putFloat(k, v.toFloat())
                             v is String -> editor.putString(k, v)
                         }
+                    }
+                    if (!importedApiKey && !existingApiKey.isNullOrEmpty()) {
+                        editor.putString("ai_key", existingApiKey)
                     }
                     editor.putLong("backup_restored_at", System.currentTimeMillis())
                     editor.apply()

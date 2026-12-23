@@ -179,4 +179,33 @@ class PinyinCoreTest {
         val top = core().topPrefixWords(bucket, "yang", limit = 2)
         assertEquals(listOf("阳光灿烂", "阳光"), top)
     }
+
+    @Test
+    fun longPinyinWordOver12CharsHitByDpAndT9() {
+        val c = PinyinCore(dict)
+        val longPy = "zhonghuarenmin" // 14 字母 > 旧上限 12
+        val t9Code = c.pinyinToT9(longPy)
+        c.updateWords(mapOf(longPy to listOf(WordEntry("中国人民", 12000))))
+        val kBest = c.buildKBestSentences(longPy, fuzzyEnabled = false, rules = emptySet(), k = 4)
+        assertEquals("中国人民", kBest.firstOrNull())
+
+        val t9Words = mapOf(t9Code to listOf(longPy to WordEntry("中国人民", 12000)))
+        val t9Best = c.buildBestT9Sentence(t9Code, "", emptyMap(), t9Words, fuzzyEnabled = false, rules = emptySet())
+        assertEquals("中国人民", t9Best)
+    }
+
+    @Test
+    fun t9SentenceRespectsUserFreq() {
+        val c = PinyinCore(dict) { py ->
+            if (py == "nihao") listOf("泥嚎" to 5) else emptyList()
+        }
+        val t9Words = mapOf(
+            "64426" to listOf(
+                "nihao" to WordEntry("你好", 11000),
+                "nihao" to WordEntry("泥嚎", 8000)
+            )
+        )
+        val best = c.buildBestT9Sentence("64426", "", emptyMap(), t9Words, fuzzyEnabled = false, rules = emptySet())
+        assertEquals("泥嚎", best)
+    }
 }

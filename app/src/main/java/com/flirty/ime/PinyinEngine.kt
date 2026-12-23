@@ -8,6 +8,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.ln
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** 拼音候选词项：text 为展示/上屏文本，consumed 为消耗的拼音字母数（用于分段选词）。 */
@@ -173,10 +175,13 @@ class PinyinEngine(
     /** 动态下一词联想：prevWord -> { nextWord -> count } */
     private val userBigrams = HashMap<String, MutableMap<String, Int>>()
 
-    /** 个人词频后台落盘单线程执行器，避免在主线程同步序列化 JSON。 */
-    private val persistExecutor = Executors.newSingleThreadExecutor { r ->
+    /** 个人词频后台防抖落盘执行器（1.5s 合并写盘，避免每次选词全量序列化 JSON）。 */
+    private val persistExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "PinyinUserDictSaver").apply { isDaemon = true }
     }
+    private val persistLock = Any()
+    private var pendingSave: ScheduledFuture<*>? = null
+    private val userDictDirty = AtomicBoolean(false)
 
     /** 高频中英混输词表（小写键 -> 规范大小写展示）。 */
     private val englishWords: Map<String, List<String>> = mapOf(
@@ -470,9 +475,16 @@ class PinyinEngine(
         bumpVersion()
     }
 
-    /** 释放个人词频后台落盘线程池（服务销毁时调用，避免线程泄漏）。 */
+    /** 释放个人词频后台落盘线程池（服务销毁时先同步 flush 脏数据，避免丢词与线程泄漏）。 */
     fun shutdown() {
         try {
+            synchronized(persistLock) {
+                pendingSave?.cancel(false)
+                pendingSave = null
+            }
+            if (userDictDirty.getAndSet(false)) {
+                persistUserDictNow()
+            }
             persistExecutor.shutdown()
         } catch (_: Throwable) {
         }
@@ -515,48 +527,61 @@ class PinyinEngine(
     }
 
     private fun saveUserDictAsync() {
-        persistExecutor.execute {
+        userDictDirty.set(true)
+        synchronized(persistLock) {
+            pendingSave?.cancel(false)
             try {
-                val snapshot = synchronized(userFreq) {
-                    // 控制体积：最多保留最近/最高频的 500 个拼音键
-                    val entries = if (userFreq.size > 500) {
-                        userFreq.entries.sortedByDescending { e -> e.value.values.sum() }.take(500)
-                    } else {
-                        userFreq.entries.toList()
+                pendingSave = persistExecutor.schedule({
+                    if (userDictDirty.getAndSet(false)) {
+                        persistUserDictNow()
                     }
-                    JSONObject().apply {
-                        for ((py, map) in entries) {
-                            val inner = JSONObject()
-                            for ((w, cnt) in map) inner.put(w, cnt)
-                            put(py, inner)
-                        }
-                    }.toString()
-                }
-                val bgSnapshot = synchronized(userBigrams) {
-                    val entries = if (userBigrams.size > 300) {
-                        userBigrams.entries.sortedByDescending { e -> e.value.values.sum() }.take(300)
-                    } else {
-                        userBigrams.entries.toList()
-                    }
-                    JSONObject().apply {
-                        for ((prev, map) in entries) {
-                            val inner = JSONObject()
-                            val topNext = if (map.size > 6) {
-                                map.entries.sortedByDescending { it.value }.take(6)
-                            } else {
-                                map.entries.toList()
-                            }
-                            for ((w, cnt) in topNext) inner.put(w, cnt)
-                            put(prev, inner)
-                        }
-                    }.toString()
-                }
-                prefs.edit()
-                    .putString("user_freq_json", snapshot)
-                    .putString("user_bigrams_json", bgSnapshot)
-                    .apply()
+                }, 1500L, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    private fun persistUserDictNow() {
+        try {
+            val snapshot = synchronized(userFreq) {
+                // 控制体积：最多保留最近/最高频的 500 个拼音键
+                val entries = if (userFreq.size > 500) {
+                    userFreq.entries.sortedByDescending { e -> e.value.values.sum() }.take(500)
+                } else {
+                    userFreq.entries.toList()
+                }
+                JSONObject().apply {
+                    for ((py, map) in entries) {
+                        val inner = JSONObject()
+                        for ((w, cnt) in map) inner.put(w, cnt)
+                        put(py, inner)
+                    }
+                }.toString()
+            }
+            val bgSnapshot = synchronized(userBigrams) {
+                val entries = if (userBigrams.size > 300) {
+                    userBigrams.entries.sortedByDescending { e -> e.value.values.sum() }.take(300)
+                } else {
+                    userBigrams.entries.toList()
+                }
+                JSONObject().apply {
+                    for ((prev, map) in entries) {
+                        val inner = JSONObject()
+                        val topNext = if (map.size > 6) {
+                            map.entries.sortedByDescending { it.value }.take(6)
+                        } else {
+                            map.entries.toList()
+                        }
+                        for ((w, cnt) in topNext) inner.put(w, cnt)
+                        put(prev, inner)
+                    }
+                }.toString()
+            }
+            prefs.edit()
+                .putString("user_freq_json", snapshot)
+                .putString("user_bigrams_json", bgSnapshot)
+                .apply()
+        } catch (_: Throwable) {
         }
     }
 

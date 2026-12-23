@@ -190,7 +190,7 @@ class PinyinCore(
         states[0].add(0.0 to "")
         for (i in 0 until n) {
             if (states[i].isEmpty()) continue
-            val maxWordLen = minOf(12, n - i)
+            val maxWordLen = minOf(24, n - i)
             for (len in 2..maxWordLen) {
                 val sub = lower.substring(i, i + len)
                 val entries = words[sub] ?: continue
@@ -431,25 +431,31 @@ class PinyinCore(
         val n = lower.length
         if (n !in 2..12) return emptyList()
         val out = LinkedHashSet<String>()
-        fun tryFixed(fixed: String) {
-            words[fixed]?.take(2)?.map { it.word }?.forEach { out.add(it) }
-            if (swapWordsOnly) return
-            if (out.size < 4) {
-                buildKBestSentences(fixed, fuzzyEnabled, rules, k = 1).firstOrNull()?.let { out.add(it) }
-            }
-            if (out.size < 4 && fixed.length <= 6) {
-                dict[fixed]?.take(2)?.map { it.toString() }?.forEach { out.add(it) }
-            }
-        }
+        val dpFallbacks = ArrayList<String>(4)
         val arr = lower.toCharArray()
+        // 1. 相邻字母交换：先 O(1) 查精确词/单音节，仅未命中且 n <= 8 时对最多 2 个候选跑 k=1 DP
         for (i in 0 until n - 1) {
             if (arr[i] == arr[i + 1]) continue
             val tmp = arr[i]; arr[i] = arr[i + 1]; arr[i + 1] = tmp
-            tryFixed(String(arr))
+            val fixed = String(arr)
             arr[i + 1] = arr[i]; arr[i] = tmp
+            val beforeSize = out.size
+            words[fixed]?.take(2)?.map { it.word }?.forEach { out.add(it) }
+            if (!swapWordsOnly && out.size < 4 && fixed.length <= 6) {
+                dict[fixed]?.take(2)?.map { it.toString() }?.forEach { out.add(it) }
+            }
+            if (!swapWordsOnly && out.size == beforeSize && n <= 8 && dpFallbacks.size < 2) {
+                dpFallbacks.add(fixed)
+            }
             if (out.size >= (if (swapWordsOnly) 2 else 4)) return out.toList()
         }
         if (swapWordsOnly) return out.toList()
+        if (out.isEmpty() && dpFallbacks.isNotEmpty()) {
+            for (fixed in dpFallbacks) {
+                buildKBestSentences(fixed, fuzzyEnabled, rules, k = 1).firstOrNull()?.let { out.add(it) }
+                if (out.size >= 4) return out.toList()
+            }
+        }
         for (i in 0 until n) {
             val orig = arr[i]
             val neighbors = qwertyNeighbors[orig] ?: continue
@@ -483,7 +489,7 @@ class PinyinCore(
     }
 
     // ---------- T9 整句 ----------
-    /** T9 数字串整句 DP（零拷贝直查 t9Words、尊重左侧音节锁、统一整词与单字打分量纲），返回最佳文本或 null。 */
+    /** T9 数字串整句 DP（零拷贝直查 t9Words、尊重左侧音节锁、与全拼统一 wordScore/charScore/Bigram 量纲）。 */
     fun buildBestT9Sentence(
         digits: String,
         lockedPrefixPy: String,
@@ -502,14 +508,15 @@ class PinyinCore(
         for (i in 0 until n) {
             val baseText = dpText[i] ?: continue
             val baseScore = dpScore[i]
-            val maxWordLen = minOf(12, n - i)
+            val maxWordLen = minOf(24, n - i)
             for (len in 2..maxWordLen) {
                 val sub = digits.substring(i, i + len)
                 val pairs = t9Words[sub] ?: continue
                 var tried = 0
                 for ((py, entry) in pairs) {
                     if (i == 0 && lock.isNotEmpty() && !py.startsWith(lock)) continue
-                    val candScore = baseScore + 4.0 + 0.6 * entry.word.length + normalizedFreq(entry.freq)
+                    val bg = if (baseText.isNotEmpty()) bigramScore(baseText.last(), entry.word[0]) * 0.15 else 0.0
+                    val candScore = baseScore + wordScore(py, entry) + bg
                     if (candScore > dpScore[i + len]) {
                         dpScore[i + len] = candScore
                         dpText[i + len] = baseText + entry.word
@@ -521,14 +528,22 @@ class PinyinCore(
             val maxSylLen = minOf(6, n - i)
             for (len in 1..maxSylLen) {
                 val sub = digits.substring(i, i + len)
-                val syl = syllablesByCode[sub]?.firstOrNull {
-                    i > 0 || lock.isEmpty() || it.startsWith(lock)
-                } ?: continue
-                val ch = lookupSyllableChars(syl, fuzzyEnabled, rules)?.firstOrNull() ?: continue
-                val candScore = baseScore + 0.8 + len * 0.2
-                if (candScore > dpScore[i + len]) {
-                    dpScore[i + len] = candScore
-                    dpText[i + len] = baseText + ch
+                val syls = syllablesByCode[sub] ?: continue
+                var sylTried = 0
+                for (syl in syls) {
+                    if (i == 0 && lock.isNotEmpty() && !syl.startsWith(lock)) continue
+                    val chars = lookupSyllableChars(syl, fuzzyEnabled, rules) ?: continue
+                    for (idx in chars.indices.take(2)) {
+                        val ch = chars[idx]
+                        val bg = if (baseText.isNotEmpty()) bigramScore(baseText.last(), ch) * 0.15 else 0.0
+                        val candScore = baseScore + charScore(syl, ch, idx) + bg
+                        if (candScore > dpScore[i + len]) {
+                            dpScore[i + len] = candScore
+                            dpText[i + len] = baseText + ch
+                        }
+                    }
+                    sylTried++
+                    if (sylTried >= 2) break
                 }
             }
         }

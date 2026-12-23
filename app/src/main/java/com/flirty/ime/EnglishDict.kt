@@ -65,7 +65,10 @@ object EnglishDict {
         try {
             val loaded = ctx.applicationContext.assets.open("en_dict.txt")
                 .bufferedReader(Charsets.UTF_8).useLines { lines ->
-                    lines.map { it.trim() }.filter { it.length in 2..32 && it.all { c -> c.isLetter() } }.distinct().toList()
+                    lines.map { it.removePrefix("\uFEFF").trim() }
+                        .filter { it.length in 2..32 && it.all { c -> c.isLetter() } }
+                        .distinct()
+                        .toList()
                 }
             if (loaded.isNotEmpty()) {
                 words = loaded

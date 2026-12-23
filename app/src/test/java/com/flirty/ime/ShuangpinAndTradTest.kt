@@ -1,8 +1,10 @@
 package com.flirty.ime
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ShuangpinAndTradTest {
 
@@ -40,7 +42,20 @@ class ShuangpinAndTradTest {
     fun tradConverterTableLengthsMatch() {
         val (simpLen, tradLen) = TradConverter.tableLengths()
         assertEquals("SIMP and TRAD parallel strings must have identical length", simpLen, tradLen)
+        assertEquals("SIMP must not contain duplicate characters", simpLen, TradConverter.uniqueSimpCount())
         assertTrue(simpLen > 1000)
+    }
+
+    @Test
+    fun enDictAssetHasNoBomAndStartsWithThe() {
+        val f = File("src/main/assets/en_dict.txt")
+        assertTrue("en_dict.txt should exist at ${f.absolutePath}", f.exists())
+        val bytes = f.readBytes()
+        assertTrue(bytes.size >= 3)
+        val hasBom = (bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte())
+        assertFalse("en_dict.txt must not start with UTF-8 BOM", hasBom)
+        val firstWord = f.bufferedReader(Charsets.UTF_8).use { it.readLine()?.trim() }
+        assertEquals("the", firstWord)
     }
 
     @Test
