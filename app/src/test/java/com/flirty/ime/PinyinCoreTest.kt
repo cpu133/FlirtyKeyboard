@@ -140,7 +140,7 @@ class PinyinCoreTest {
 
     @Test
     fun fuzzyLookupMergesVariantSyllableChars() {
-        val merged = core().lookupSyllableChars("lan", fuzzyEnabled = true, rules = setOf(FuzzyPinyin.KEY_N_L))
+        val merged = core().lookupSyllableChars("lan", fuzzyEnabled = true, rules = setOf(FuzzyPinyin.KEY_L_N))
         assertTrue(merged != null && '蓝' in merged && '男' in merged)
     }
 
