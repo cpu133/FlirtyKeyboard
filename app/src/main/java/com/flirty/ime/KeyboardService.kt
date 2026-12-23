@@ -52,13 +52,14 @@ class KeyboardService : InputMethodService() {
     internal lateinit var engine: PinyinEngine
     internal lateinit var strokeEngine: StrokeEngine
     private lateinit var rootView: LinearLayout
-    private lateinit var candidateBar: LinearLayout
-    private lateinit var candidateScroll: HorizontalScrollView
+    internal lateinit var candidateBar: LinearLayout
+    internal lateinit var candidateScroll: HorizontalScrollView
     internal lateinit var keysArea: LinearLayout
+    internal fun isCandidateBarReady(): Boolean = ::candidateBar.isInitialized
     internal fun isKeysAreaReady(): Boolean = ::keysArea.isInitialized
 
-    private enum class ShiftState { OFF, ONCE, LOCKED }
-    private enum class InputLayout(val prefValue: String, val label: String) {
+    internal enum class ShiftState { OFF, ONCE, LOCKED }
+    internal enum class InputLayout(val prefValue: String, val label: String) {
         QWERTY("qwerty", "26键全拼"),
         T9("t9", "9键九宫格"),
         STROKE("stroke", "五笔画");
@@ -75,23 +76,23 @@ class KeyboardService : InputMethodService() {
 
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val composing = StringBuilder()
-    private val selectedPrefix = StringBuilder()
-    private val selectedPrefixSimp = StringBuilder()
-    private val sessionPinyin = StringBuilder()
-    private var sessionDirty = false
-    private var lastCommitted = ""
+    internal val selectedPrefix = StringBuilder()
+    internal val selectedPrefixSimp = StringBuilder()
+    internal val sessionPinyin = StringBuilder()
+    internal var sessionDirty = false
+    internal var lastCommitted = ""
     internal var panelMode = PanelMode.KEYBOARD
     internal var lastContext = ""
-    private var englishMode = false
+    internal var englishMode = false
     private var numberMode = false
     private var symbolMode = false
     private var symbolPage: Int = 0
-    private var inputLayout = InputLayout.QWERTY
+    internal var inputLayout = InputLayout.QWERTY
     internal val t9Mode: Boolean get() = inputLayout == InputLayout.T9
     internal val strokeMode: Boolean get() = inputLayout == InputLayout.STROKE
-    private var t9LockedSyl = ""
-    private var shiftState = ShiftState.OFF
-    private var lastShiftTapTime = 0L
+    internal var t9LockedSyl = ""
+    internal var shiftState = ShiftState.OFF
+    internal var lastShiftTapTime = 0L
     internal var aiBusy = false
     internal var aiBusyTab: FlirtTab? = null
     internal var aiBusyAction: String = ""
@@ -112,7 +113,7 @@ class KeyboardService : InputMethodService() {
     private var lastScreenHeightDp: Int = 0
     private var lastFontScale: Float = 1f
     private var keyHeightMode: String = "normal"
-    private var oneHandMode: String = "off"
+    internal var oneHandMode: String = "off"
     private var hapticEnabled: Boolean = true
     private var lastBackupRestoredAt: Long = 0L
     internal val recentEmojis = ArrayDeque<String>()
@@ -125,11 +126,11 @@ class KeyboardService : InputMethodService() {
     private val undoStack = ArrayDeque<UndoEntry>()
     internal var clipboardFilterMode: String = "all"
     internal var clipboardKeyword: String = ""
-    private var lastSpaceTapTime = 0L
-    private var splitMode: Boolean = false
+    internal var lastSpaceTapTime = 0L
+    internal var splitMode: Boolean = false
     internal var ctxAiEnabled: Boolean = false
-    private var shuangpinScheme: ShuangpinScheme = ShuangpinScheme.NONE
-    private var traditionalMode: Boolean = false
+    internal var shuangpinScheme: ShuangpinScheme = ShuangpinScheme.NONE
+    internal var traditionalMode: Boolean = false
     private val recentSymbols = ArrayDeque<String>()
     internal var flirtTab: FlirtTab = FlirtTab.REPLY
     internal var flirtCollapsed = false
@@ -153,17 +154,17 @@ class KeyboardService : InputMethodService() {
         "{" to "{}"
     )
 
-    private var t9SideBar: LinearLayout? = null
-    private var t9ClearOrBangBtn: Button? = null
-    private var multiTapDigit: Char = '\u0000'
-    private var multiTapIndex: Int = 0
-    private var multiTapRunnable: Runnable? = null
+    internal var t9SideBar: LinearLayout? = null
+    internal var t9ClearOrBangBtn: Button? = null
+    internal var multiTapDigit: Char = '\u0000'
+    internal var multiTapIndex: Int = 0
+    internal var multiTapRunnable: Runnable? = null
 
     internal val clipboardHistory = ArrayDeque<String>()
     internal val pinnedClipboard = LinkedHashSet<String>()
     private var lastClipSnapshot: String = ""
-    private var pendingOtpCode: String = ""
-    private var pendingOtpTime: Long = 0L
+    internal var pendingOtpCode: String = ""
+    internal var pendingOtpTime: Long = 0L
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
     private var backspaceRunnable: Runnable? = null
@@ -174,11 +175,11 @@ class KeyboardService : InputMethodService() {
     private var voiceTopBtn: Button? = null
     private var expandCandBtn: Button? = null
     private var hideTopBtn: Button? = null
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var voiceStatusText: TextView? = null
-    private var voicePartialText: TextView? = null
-    private var voiceLatestPartial: String = ""
-    private var voiceDoneFallbackRunnable: Runnable? = null
+    internal var speechRecognizer: SpeechRecognizer? = null
+    internal var voiceStatusText: TextView? = null
+    internal var voicePartialText: TextView? = null
+    internal var voiceLatestPartial: String = ""
+    internal var voiceDoneFallbackRunnable: Runnable? = null
     private var longPressRunnable: Runnable? = null
     private var keyPopup: PopupWindow? = null
     private var popupRowView: LinearLayout? = null
@@ -216,16 +217,24 @@ class KeyboardService : InputMethodService() {
         loadRecentSymbols(prefs.getString("recent_symbols", "").orEmpty())
         loadPinnedClipboard()
         loadClipboardHistory()
+        Thread({ EnglishDict.loadAssets(this) }, "EnglishDictLoader").apply { isDaemon = true }.start()
         EnglishDict.loadUserWords(this)
         inputLayout = InputLayout.fromPref(
             prefs.getString("input_layout", null),
             prefs.getBoolean("layout_t9", false)
         )
-        engine = PinyinEngine(this) {
-            mainHandler.post {
-                if (composing.isNotEmpty() && !strokeMode) updateCandidates()
+        engine = PinyinEngine(this,
+            onWordsLoaded = {
+                mainHandler.post {
+                    if (composing.isNotEmpty() && !strokeMode) updateCandidates()
+                }
+            },
+            onT9Loaded = {
+                mainHandler.post {
+                    if (composing.isNotEmpty() && t9Mode) updateCandidates()
+                }
             }
-        }
+        )
         strokeEngine = StrokeEngine(this) {
             mainHandler.post {
                 if (composing.isNotEmpty() && strokeMode) updateCandidates()
@@ -346,7 +355,7 @@ class KeyboardService : InputMethodService() {
 
     internal fun peekUndoDeleted(): String = undoStack.firstOrNull()?.text.orEmpty()
 
-    private fun restoreTopUndo() {
+    internal fun restoreTopUndo() {
         if (undoStack.isEmpty()) return
         val entry = undoStack.removeFirst()
         if (entry.text.isEmpty()) return
@@ -610,7 +619,7 @@ class KeyboardService : InputMethodService() {
 
     internal fun dp(v: Int) = (resources.displayMetrics.density * v).toInt()
 
-    private fun keyH(): Int {
+    internal fun keyH(): Int {
         val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val baseDp = when (keyHeightMode) {
             "compact" -> if (isLand) 33 else 42
@@ -754,7 +763,7 @@ class KeyboardService : InputMethodService() {
         ""
     }
 
-    private fun keyButton(
+    internal fun keyButton(
         label: String,
         w: Int = 0,
         isFunc: Boolean = false,
@@ -916,7 +925,7 @@ class KeyboardService : InputMethodService() {
         return deleted
     }
 
-    private fun startBackspaceRepeat() {
+    internal fun startBackspaceRepeat() {
         stopBackspaceRepeat()
         val r = object : Runnable {
             override fun run() {
@@ -928,7 +937,7 @@ class KeyboardService : InputMethodService() {
         mainHandler.postDelayed(r, 380L)
     }
 
-    private fun stopBackspaceRepeat() {
+    internal fun stopBackspaceRepeat() {
         backspaceRunnable?.let { mainHandler.removeCallbacks(it) }
         backspaceRunnable = null
     }
@@ -952,7 +961,7 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private fun performBackspace() {
+    internal fun performBackspace() {
         when {
             composing.isNotEmpty() -> {
                 // 优先按 onUpdateSelection 追踪的组合区相对光标位置删除（如 che|shi 删 e），默认删末尾
@@ -1047,7 +1056,7 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private fun handleEnter() {
+    internal fun handleEnter() {
         cancelMultiTap(commit = true)
         if (hasComposing()) {
             // 未选汉字时按回车：直接上屏拼音原文
@@ -1243,7 +1252,7 @@ class KeyboardService : InputMethodService() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachLongPressTouch(
+    internal fun attachLongPressTouch(
         view: View,
         previewLabel: String,
         optionsProvider: () -> List<String>,
@@ -1551,243 +1560,8 @@ class KeyboardService : InputMethodService() {
         updateCandidates()
     }
 
-    private fun startVoiceInput() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            try {
-                val intent = Intent(this, VoicePermissionActivity::class.java).apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-                            Intent.FLAG_ACTIVITY_NO_ANIMATION
-                    )
-                }
-                startActivity(intent)
-            } catch (e: Throwable) {
-                Toast.makeText(this, "无法申请录音权限", Toast.LENGTH_SHORT).show()
-            }
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(this, "当前系统未安装语音识别服务", Toast.LENGTH_LONG).show()
-            return
-        }
-        switchPanel(PanelMode.VOICE)
-        beginSpeechListening()
-    }
-
-    private fun cancelVoiceDoneFallback() {
-        voiceDoneFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
-        voiceDoneFallbackRunnable = null
-    }
-
-    private fun stopVoiceRecognition() {
-        cancelVoiceDoneFallback()
-        try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        } catch (_: Throwable) {
-        }
-        speechRecognizer = null
-    }
-
-    private fun beginSpeechListening() {
-        stopVoiceRecognition()
-        voiceLatestPartial = ""
-        voiceStatusText?.text = "🎤 正在启动语音识别…"
-        voicePartialText?.text = "请对着麦克风说话"
-
-        val sr = SpeechRecognizer.createSpeechRecognizer(this)
-        speechRecognizer = sr
-        sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                voiceStatusText?.text = "🎤 正在聆听，请说话…"
-            }
-
-            override fun onBeginningOfSpeech() {
-                voiceStatusText?.text = "🎤 识别中…"
-            }
-
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {
-                voiceStatusText?.text = "⏳ 正在整理结果…"
-            }
-
-            override fun onError(error: Int) {
-                cancelVoiceDoneFallback()
-                val partial = voiceLatestPartial.trim()
-                if (partial.isNotEmpty() && error in listOf(
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                    )
-                ) {
-                    stopVoiceRecognition()
-                    commitTextAndClear(partial, trackPrediction = false)
-                    switchPanel(PanelMode.KEYBOARD)
-                    return
-                }
-                val msg = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH -> "未识别到语音，请重试"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "说话超时，请重试"
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "网络异常，请检查网络"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "缺少录音权限"
-                    else -> "语音识别失败 (code=$error)"
-                }
-                voiceStatusText?.text = "⚠️ $msg"
-                stopVoiceRecognition()
-            }
-
-            override fun onResults(results: Bundle?) {
-                cancelVoiceDoneFallback()
-                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val finalText = list?.firstOrNull()?.trim().orEmpty().ifEmpty { voiceLatestPartial.trim() }
-                stopVoiceRecognition()
-                if (finalText.isNotEmpty()) {
-                    commitTextAndClear(finalText, trackPrediction = false)
-                    switchPanel(PanelMode.KEYBOARD)
-                } else {
-                    voiceStatusText?.text = "未识别到内容，请重试"
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    voiceLatestPartial = text
-                    voicePartialText?.text = text
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (englishMode) "en-US" else "zh-CN")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        }
-        try {
-            sr.startListening(intent)
-        } catch (e: Throwable) {
-            voiceStatusText?.text = "无法启动语音识别: ${e.javaClass.simpleName}"
-            stopVoiceRecognition()
-        }
-    }
-
-    private fun buildVoicePanel(panelHeight: Int): View {
-        val wrapper = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(-1, panelHeight)
-        }
-        val status = TextView(this).apply {
-            text = "🎤 正在聆听…"
-            textSize = 15f
-            setTextColor(palette.textPink)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        voiceStatusText = status
-        wrapper.addView(status)
-
-        val partial = TextView(this).apply {
-            text = "请对着麦克风说话"
-            textSize = 16f
-            setTextColor(palette.textPrimary)
-            gravity = Gravity.CENTER
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.END
-            background = makeKeyBg(palette.keyBg, palette.keyBg)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f).apply {
-                setMargins(0, dp(4), 0, dp(8))
-            }
-        }
-        voicePartialText = partial
-        wrapper.addView(partial)
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-        }
-        val cancelBtn = Button(this).apply {
-            text = "✕ 取消"
-            isAllCaps = false
-            textSize = 14f
-            setTextColor(palette.textPrimary)
-            background = makeKeyBg(palette.funcBg, palette.funcPressed)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                setMargins(0, 0, dp(4), 0)
-            }
-            setOnClickListener {
-                stopVoiceRecognition()
-                switchPanel(PanelMode.KEYBOARD)
-            }
-        }
-        val retryBtn = Button(this).apply {
-            text = "🔄 重说"
-            isAllCaps = false
-            textSize = 14f
-            setTextColor(palette.textAccent)
-            background = makeKeyBg(palette.funcBg, palette.funcPressed)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                setMargins(dp(4), 0, dp(4), 0)
-            }
-            setOnClickListener {
-                beginSpeechListening()
-            }
-        }
-        val doneBtn = Button(this).apply {
-            text = "✔ 完成上屏"
-            isAllCaps = false
-            textSize = 14f
-            setTextColor(palette.textPrimary)
-            background = makeKeyBg(palette.activeBg, palette.activePressed)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-            setOnClickListener {
-                val sr = speechRecognizer
-                if (sr != null) {
-                    voiceStatusText?.text = "⏳ 正在整理最终结果…"
-                    try {
-                        sr.stopListening()
-                    } catch (_: Throwable) {
-                    }
-                    // 等待语音引擎返回带标点/纠错的 onResults；若 900ms 内未返回则兜底上屏 partial
-                    cancelVoiceDoneFallback()
-                    val fallback = Runnable {
-                        val partial = voiceLatestPartial.trim()
-                        if (partial.isNotEmpty()) {
-                            stopVoiceRecognition()
-                            commitTextAndClear(partial, trackPrediction = false)
-                            switchPanel(PanelMode.KEYBOARD)
-                        } else if (panelMode == PanelMode.VOICE) {
-                            voiceStatusText?.text = "⚠️ 未识别到内容，请点「重说」"
-                        }
-                    }
-                    voiceDoneFallbackRunnable = fallback
-                    mainHandler.postDelayed(fallback, 900L)
-                } else if (voiceLatestPartial.isNotEmpty()) {
-                    val text = voiceLatestPartial.trim()
-                    stopVoiceRecognition()
-                    commitTextAndClear(text, trackPrediction = false)
-                    switchPanel(PanelMode.KEYBOARD)
-                } else {
-                    Toast.makeText(this@KeyboardService, "暂未识别到内容，请先说话或点「重说」", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        btnRow.addView(cancelBtn)
-        btnRow.addView(retryBtn)
-        btnRow.addView(doneBtn)
-        wrapper.addView(btnRow)
-        return wrapper
-    }
-
+    // 语音输入逻辑已拆分至 VoiceInput.kt
+
     private fun punctKeyView(primary: String, alt: String, w: Int = 36): View {
         val btn = TextView(this).apply {
             text = primary
@@ -1917,7 +1691,7 @@ class KeyboardService : InputMethodService() {
         return btn
     }
 
-    private fun switchInputLayout(target: InputLayout, enableEnglish: Boolean? = null) {
+    internal fun switchInputLayout(target: InputLayout, enableEnglish: Boolean? = null) {
         if (hasComposing()) commitPinyin()
         cancelMultiTap(commit = true)
         inputLayout = target
@@ -1930,347 +1704,14 @@ class KeyboardService : InputMethodService() {
             .putString("input_layout", target.prefValue)
             .putBoolean("layout_t9", target == InputLayout.T9)
             .apply()
+        if (target == InputLayout.T9) engine.preloadT9Index()
         buildKeyboard()
         updateCandidates()
         Toast.makeText(this, "已切换为${target.label}", Toast.LENGTH_SHORT).show()
     }
 
-    private fun toggleT9Layout() {
-        switchInputLayout(if (t9Mode) InputLayout.QWERTY else InputLayout.T9)
-    }
-
-    private fun cancelMultiTap(commit: Boolean, rebuildOnShiftReset: Boolean = true) {
-        multiTapRunnable?.let { mainHandler.removeCallbacks(it) }
-        multiTapRunnable = null
-        if (multiTapDigit != '\u0000') {
-            if (commit) {
-                currentInputConnection?.finishComposingText()
-                if (shiftState == ShiftState.ONCE) {
-                    shiftState = ShiftState.OFF
-                    if (rebuildOnShiftReset) buildKeyboard()
-                }
-            }
-            multiTapDigit = '\u0000'
-            multiTapIndex = 0
-        }
-    }
-
-    private fun handleT9DigitTap(digit: Char, letters: String) {
-        if (!englishMode) {
-            if (digit == '1') {
-                if (hasComposing()) commitPinyin()
-                commitTextAndClear("，", trackPrediction = false)
-                return
-            }
-            composing.append(digit)
-            sessionPinyin.append(digit)
-            syncComposingToEditor()
-            updateT9SideBar()
-            updateCandidates()
-            return
-        }
-
-        // 9键英文模式：经典连按（multi-tap）循环选字母
-        val pool = if (digit == '1') "@#/.,?!" else letters + digit
-        val sameKey = (multiTapDigit == digit && multiTapRunnable != null)
-        multiTapRunnable?.let { mainHandler.removeCallbacks(it) }
-        if (sameKey) {
-            multiTapIndex = (multiTapIndex + 1) % pool.length
-        } else {
-            if (multiTapDigit != '\u0000') {
-                currentInputConnection?.finishComposingText()
-                if (shiftState == ShiftState.ONCE) {
-                    shiftState = ShiftState.OFF
-                    buildKeyboard()
-                }
-            }
-            multiTapDigit = digit
-            multiTapIndex = 0
-        }
-        val rawCh = pool[multiTapIndex]
-        val outCh = if (shiftState != ShiftState.OFF && rawCh in 'a'..'z') rawCh.uppercaseChar() else rawCh
-        currentInputConnection?.setComposingText(outCh.toString(), 1)
-        val r = Runnable {
-            cancelMultiTap(commit = true)
-        }
-        multiTapRunnable = r
-        mainHandler.postDelayed(r, 650L)
-    }
-
-    private fun t9KeyView(digit: Char, letters: String): View {
-        val displayLetters = when {
-            digit == '1' -> if (englishMode) "@#/" else "，。？"
-            englishMode && shiftState == ShiftState.OFF -> letters.lowercase()
-            else -> letters.uppercase()
-        }
-        val container = FrameLayout(this).apply {
-            background = makeKeyBg(palette.keyBg, palette.keyPressed)
-            layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
-            }
-        }
-        container.addView(
-            TextView(this).apply {
-                text = digit.toString()
-                textSize = 10f
-                setTextColor(palette.textHint)
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                includeFontPadding = false
-                setPadding(0, dp(2), 0, 0)
-            },
-            FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-        )
-        container.addView(
-            TextView(this).apply {
-                text = displayLetters
-                textSize = 15.5f
-                setTextColor(palette.textPrimary)
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                includeFontPadding = false
-                setPadding(0, 0, 0, dp(6))
-            },
-            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-        )
-
-        val longOpts = if (digit == '1') {
-            listOf("@", "1", "？", "！")
-        } else {
-            val base = letters.map { ch ->
-                if (shiftState != ShiftState.OFF) ch.uppercase() else ch.toString()
-            }
-            listOf(digit.toString()) + base
-        }
-        val defIdx = if (digit == '1') 1 else 0
-
-        attachLongPressTouch(
-            view = container,
-            previewLabel = if (digit == '1') "1" else displayLetters,
-            optionsProvider = { longOpts },
-            defaultIndex = defIdx,
-            onTap = { handleT9DigitTap(digit, letters) },
-            onLongPressChosen = { chosen ->
-                cancelMultiTap(commit = true)
-                if (hasComposing()) commitPinyin()
-                commitTextAndClear(chosen, trackPrediction = false)
-                if (shiftState == ShiftState.ONCE) {
-                    shiftState = ShiftState.OFF
-                    buildKeyboard()
-                }
-            }
-        )
-        return container
-    }
-
-    private fun updateT9SideBar() {
-        t9ClearOrBangBtn?.text = when {
-            hasComposing() -> "重输"
-            englishMode -> "!"
-            else -> "！"
-        }
-        val side = t9SideBar ?: return
-        side.removeAllViews()
-        if (!t9Mode || englishMode || composing.isEmpty()) {
-            val puncts = if (englishMode) listOf(",", ".", "?") else listOf("，", "。", "？")
-            for (p in puncts) {
-                val btn = Button(this).apply {
-                    text = p
-                    isAllCaps = false
-                    textSize = 17f
-                    setTextColor(palette.textPrimary)
-                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
-                    setPadding(0, 0, 0, 0)
-                    minWidth = 0
-                    minimumWidth = 0
-                    minHeight = 0
-                    minimumHeight = 0
-                    gravity = Gravity.CENTER
-                    includeFontPadding = false
-                    layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
-                        setMargins(dp(2), dp(3), dp(2), dp(3))
-                    }
-                    setOnClickListener {
-                        vibrate(this)
-                        cancelMultiTap(commit = true)
-                        if (hasComposing()) commitPinyin()
-                        commitTextAndClear(p, trackPrediction = false)
-                    }
-                }
-                side.addView(btn)
-            }
-            return
-        }
-
-        // 输入 T9 数字时，左侧栏动态切换为匹配的拼音音节筛选列表
-        val syls = engine.t9LeadingSyllables(composing.toString(), limit = 6)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        for (syl in syls) {
-            val locked = (syl == t9LockedSyl)
-            val chip = Button(this).apply {
-                text = syl
-                isAllCaps = false
-                textSize = 13f
-                setTextColor(if (locked) palette.textGold else palette.textPrimary)
-                background = if (locked) {
-                    makeKeyBg(palette.activeBg, palette.activePressed)
-                } else {
-                    makeKeyBg(palette.funcBg, palette.funcPressed)
-                }
-                setPadding(0, 0, 0, 0)
-                minWidth = 0
-                minimumWidth = 0
-                minHeight = 0
-                minimumHeight = 0
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                layoutParams = LinearLayout.LayoutParams(-1, dp(36)).apply {
-                    setMargins(dp(2), dp(2), dp(2), dp(2))
-                }
-                setOnClickListener {
-                    vibrate(this)
-                    t9LockedSyl = if (t9LockedSyl == syl) "" else syl
-                    updateT9SideBar()
-                    updateCandidates()
-                }
-            }
-            col.addView(chip)
-        }
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            addView(col)
-            layoutParams = LinearLayout.LayoutParams(-1, keyH() * 3 + dp(18))
-        }
-        side.addView(scroll)
-    }
-
-    private fun buildT9MainRows() {
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        // 左侧栏（空闲为常用标点，打字时自动切换为拼音音节筛选）
-        val side = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(keyH(), -2)
-        }
-        t9SideBar = side
-        updateT9SideBar()
-        body.addView(side)
-
-        // 中间 3x3 九宫格
-        val center = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        val grid = listOf(
-            listOf('1' to "", '2' to "abc", '3' to "def"),
-            listOf('4' to "ghi", '5' to "jkl", '6' to "mno"),
-            listOf('7' to "pqrs", '8' to "tuv", '9' to "wxyz")
-        )
-        for (row in grid) {
-            val r = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            for ((digit, letters) in row) {
-                r.addView(t9KeyView(digit, letters))
-            }
-            center.addView(r, LinearLayout.LayoutParams(-1, -2))
-        }
-        body.addView(center)
-
-        // 右侧功能列：退格 / 重输(！) / ⇧(或0)
-        val rightCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(dp(52), -2)
-        }
-        rightCol.addView(backspaceButton().apply {
-            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
-            }
-        })
-
-        val clearOrBang = keyButton(
-            label = if (hasComposing()) "重输" else if (englishMode) "!" else "！",
-            w = 0,
-            isFunc = true,
-            textSp = if (hasComposing()) 13f else 17f
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
-            }
-            setOnClickListener {
-                vibrate(this)
-                cancelMultiTap(commit = false)
-                if (hasComposing()) {
-                    composing.clear()
-                    selectedPrefix.clear()
-                    selectedPrefixSimp.clear()
-                    sessionPinyin.clear()
-                    sessionDirty = false
-                    t9LockedSyl = ""
-                    syncComposingToEditor()
-                    updateT9SideBar()
-                    updateCandidates()
-                } else {
-                    commitTextAndClear(if (englishMode) "!" else "！", trackPrediction = false)
-                }
-            }
-        }
-        t9ClearOrBangBtn = clearOrBang
-        rightCol.addView(clearOrBang)
-
-        if (englishMode) {
-            val shiftLabel = if (shiftState == ShiftState.LOCKED) "⇪" else "⇧"
-            val sh = keyButton(
-                label = shiftLabel,
-                w = 0,
-                isFunc = true,
-                active = shiftState != ShiftState.OFF,
-                textSp = 17f,
-                textColor = if (shiftState != ShiftState.OFF) palette.textGold else palette.textPrimary
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
-                    setMargins(dp(2), dp(3), dp(2), dp(3))
-                }
-                if (shiftState == ShiftState.LOCKED) {
-                    background = makeKeyBg(palette.lockedBg, palette.lockedPressed)
-                }
-                setOnClickListener {
-                    cancelMultiTap(commit = true)
-                    val now = System.currentTimeMillis()
-                    shiftState = when (shiftState) {
-                        ShiftState.OFF -> {
-                            lastShiftTapTime = now
-                            ShiftState.ONCE
-                        }
-                        ShiftState.ONCE -> if (now - lastShiftTapTime <= 350L) ShiftState.LOCKED else ShiftState.OFF
-                        ShiftState.LOCKED -> ShiftState.OFF
-                    }
-                    buildKeyboard()
-                }
-            }
-            rightCol.addView(sh)
-        } else {
-            val zeroBtn = keyButton("0", w = 0, isFunc = true, textSp = 16f).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
-                    setMargins(dp(2), dp(3), dp(2), dp(3))
-                }
-                setOnClickListener {
-                    vibrate(this)
-                    if (hasComposing()) commitPinyin()
-                    commitTextAndClear("0", trackPrediction = false)
-                }
-            }
-            rightCol.addView(zeroBtn)
-        }
-        body.addView(rightCol)
-
-        keysArea.addView(body, LinearLayout.LayoutParams(-1, -2))
-    }
-
+    // 九宫格（T9）布局逻辑已拆分至 T9Layout.kt
+
     /** 五笔画输入法 5列×4行 布局（对齐参考图，右下角「发送」跨两行）。 */
     private fun buildStrokeKeyboard() {
         val body = LinearLayout(this).apply {
@@ -2597,7 +2038,7 @@ class KeyboardService : InputMethodService() {
         keysArea.addView(body, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun buildKeyboard() {
+    internal fun buildKeyboard() {
         stopBackspaceRepeat()
         cancelSpaceVoice()
         cancelLongPress()
@@ -3173,7 +2614,7 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private fun syncComposingToEditor() {
+    internal fun syncComposingToEditor() {
         if (hasComposing()) {
             val text = if (strokeMode) {
                 strokeEngine.formatStrokes(composing.toString())
@@ -3275,7 +2716,7 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private fun commitPinyin() {
+    internal fun commitPinyin() {
         if (!hasComposing()) return
         if (isEnglishComposingMode()) {
             val raw = composing.toString()
@@ -3351,375 +2792,11 @@ class KeyboardService : InputMethodService() {
         commitTextAndClear(finalText, trackPrediction = true, predictionKey = finalSimp)
     }
 
-    private fun updateCandidates() {
-        if (!::candidateBar.isInitialized) return
-        updateTopBarButtons()
-        candidateBar.removeAllViews()
-        if (!hasComposing()) {
-            // 「撩」面板打开时，利用原本只显示截断提示词的顶栏候选区放快捷编辑键，0 像素额外占位
-            if (panelMode == PanelMode.FLIRT) {
-                val delTopBtn = Button(this).apply {
-                    text = "⌫"
-                    isAllCaps = false
-                    textSize = 15f
-                    includeFontPadding = false
-                    setTextColor(palette.textPink)
-                    background = makeKeyBg(palette.funcBg, palette.funcPressed)
-                    setPadding(dp(10), 0, dp(10), 0)
-                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-                    gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(-2, dp(32)).apply {
-                        setMargins(dp(2), 0, dp(3), 0)
-                    }
-                    setOnTouchListener { v, ev ->
-                        when (ev.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                v.isPressed = true
-                                vibrate(v)
-                                performBackspace()
-                                startBackspaceRepeat()
-                                true
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                v.isPressed = false
-                                stopBackspaceRepeat()
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-                }
-                candidateBar.addView(delTopBtn)
-                candidateBar.addView(candButton("🗑清空", textColor = palette.textHint) {
-                    val before = readCurrentEditorText()
-                    if (before.isNotEmpty()) {
-                        pushUndoDeleted(before, cursorPos = 0)
-                        replaceCurrentEditorText("")
-                        Toast.makeText(this, "已清空输入框", Toast.LENGTH_SHORT).show()
-                    }
-                }.apply { textSize = 12.5f })
-                candidateBar.addView(candButton("⏎发送", textColor = palette.textGold) {
-                    handleEnter()
-                }.apply { textSize = 12.5f })
-                candidateBar.addView(candButton("←", textColor = palette.textPrimary) {
-                    sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT)
-                }.apply { textSize = 14f })
-                candidateBar.addView(candButton("→", textColor = palette.textPrimary) {
-                    sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT)
-                }.apply { textSize = 14f })
-                candidateBar.addView(candButton("✂️编辑", textColor = palette.textAccent) {
-                    switchPanel(PanelMode.EDIT)
-                }.apply { textSize = 12.5f })
-                candidateScroll.post { candidateScroll.scrollTo(0, 0) }
-                return
-            }
-            val hintText = when (panelMode) {
-                PanelMode.FLIRT -> null
-                PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
-                PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「撩」回话"
-                PanelMode.EDIT -> "✂️ 编辑模式：方向键移光标，点「选择」框选"
-                PanelMode.VOICE -> "🎤 语音输入：说完点击「完成上屏」"
-                PanelMode.CANDIDATES -> null
-                PanelMode.KEYBOARD -> null
-            }
-            if (hintText != null) {
-                val hint = TextView(this).apply {
-                    text = hintText
-                    textSize = 13f
-                    setTextColor(palette.textHint)
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), 0, dp(8), 0)
-                }
-                candidateBar.addView(hint, LinearLayout.LayoutParams(-2, -1))
-                return
-            }
-
-            // 刚复制的验证码浮现首位一键填入（3 分钟内有效，用后自动消失）
-            if (!isPasswordField && pendingOtpCode.isNotEmpty()) {
-                if (System.currentTimeMillis() - pendingOtpTime <= 180_000L) {
-                    val code = pendingOtpCode
-                    candidateBar.addView(
-                        candButton("🔑 $code", textColor = palette.textGold) {
-                            pendingOtpCode = ""
-                            commitTextAndClear(code, trackPrediction = false)
-                        }
-                    )
-                } else {
-                    pendingOtpCode = ""
-                }
-            }
-
-            // 误删撤销按钮（支持多级撤销栈，最优先展示）
-            val topUndo = peekUndoDeleted()
-            if (topUndo.isNotEmpty()) {
-                val preview = if (topUndo.length > 8) "${topUndo.take(8)}…" else topUndo
-                val countBadge = if (undoStackSize() > 1) "(${undoStackSize()})" else ""
-                candidateBar.addView(
-                    candButton("↩ 撤销$countBadge「$preview」", textColor = palette.textPink) {
-                        restoreTopUndo()
-                    }.apply { textSize = 13f }
-                )
-            }
-
-            // 键盘空闲态：提供布局切换（26键 / 9键 / 笔画）+ 编辑 + 单手 + 模糊音 + 联想/常用字
-            if (inputLayout != InputLayout.QWERTY) {
-                candidateBar.addView(
-                    candButton("26键", textColor = palette.textAccent) {
-                        switchInputLayout(InputLayout.QWERTY, enableEnglish = false)
-                    }.apply { textSize = 12f }
-                )
-            }
-            if (inputLayout != InputLayout.T9) {
-                candidateBar.addView(
-                    candButton("9键", textColor = palette.textAccent) {
-                        switchInputLayout(InputLayout.T9, enableEnglish = false)
-                    }.apply { textSize = 12f }
-                )
-            }
-            if (inputLayout != InputLayout.STROKE) {
-                candidateBar.addView(
-                    candButton("笔画", textColor = palette.textAccent) {
-                        switchInputLayout(InputLayout.STROKE, enableEnglish = false)
-                    }.apply { textSize = 12f }
-                )
-            }
-            candidateBar.addView(
-                candButton("编辑", textColor = palette.textPrimary) {
-                    switchPanel(PanelMode.EDIT)
-                }.apply { textSize = 12f }
-            )
-            candidateBar.addView(
-                candButton(
-                    label = if (oneHandMode == "off") "单手" else "全宽",
-                    textColor = if (oneHandMode != "off") palette.textGold else palette.textHint
-                ) {
-                    oneHandMode = if (oneHandMode == "off") "right" else "off"
-                    val ed = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                        .edit().putString("one_hand_mode", oneHandMode)
-                    if (oneHandMode != "off" && splitMode) {
-                        splitMode = false
-                        ed.putBoolean("split_keyboard", false)
-                    }
-                    ed.apply()
-                    buildKeyboard()
-                    updateCandidates()
-                }.apply { textSize = 12f }
-            )
-            if (!t9Mode && !strokeMode) {
-                candidateBar.addView(
-                    candButton(
-                        label = if (splitMode) "拆分:开" else "拆分",
-                        textColor = if (splitMode) palette.textGold else palette.textHint
-                    ) {
-                        splitMode = !splitMode
-                        val ed = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                            .edit().putBoolean("split_keyboard", splitMode)
-                        if (splitMode && oneHandMode != "off") {
-                            oneHandMode = "off"
-                            ed.putString("one_hand_mode", "off")
-                        }
-                        ed.apply()
-                        buildKeyboard()
-                        updateCandidates()
-                    }.apply { textSize = 12f }
-                )
-            }
-
-            if (!strokeMode) {
-                val fuzzyOn = engine.fuzzyPinyin
-                candidateBar.addView(
-                    candButton(
-                        label = if (fuzzyOn) "模糊:开" else "模糊:关",
-                        textColor = if (fuzzyOn) palette.textGold else palette.textHint
-                    ) {
-                        engine.fuzzyPinyin = !engine.fuzzyPinyin
-                        Toast.makeText(
-                            this,
-                            if (engine.fuzzyPinyin) "模糊音已开启 (zh/z, sh/s, n/l, in/ing...)" else "模糊音已关闭",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        updateCandidates()
-                    }.apply { textSize = 12f }
-                )
-            }
-            candidateBar.addView(
-                candButton(
-                    label = if (traditionalMode) "繁" else "简",
-                    textColor = if (traditionalMode) palette.textGold else palette.textHint
-                ) {
-                    traditionalMode = !traditionalMode
-                    getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-                        .edit().putBoolean("traditional_mode", traditionalMode).apply()
-                    Toast.makeText(
-                        this,
-                        if (traditionalMode) "已切换为繁体中文输出" else "已切换为简体中文输出",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    updateCandidates()
-                }.apply { textSize = 12f }
-            )
-
-            val idleWords = when {
-                lastCommitted.isNotEmpty() -> engine.nextWordPredictions(lastCommitted)
-                strokeMode -> strokeEngine.idleSuggestions
-                else -> emptyList()
-            }
-            for (p in idleWords) {
-                val displayP = maybeTraditional(p)
-                candidateBar.addView(
-                    candButton(displayP, textColor = palette.textPrimary) {
-                        if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted)
-                        commitTextAndClear(displayP, trackPrediction = true, predictionKey = p)
-                    }
-                )
-            }
-            candidateScroll.post { candidateScroll.scrollTo(0, 0) }
-            return
-        }
-
-        if (strokeMode) {
-            val strokeDisplay = strokeEngine.formatStrokes(composing.toString())
-            candidateBar.addView(
-                candButton(strokeDisplay, textColor = palette.textAccent) {
-                    commitTextAndClear(strokeDisplay, trackPrediction = false)
-                }
-            )
-            val cands = strokeEngine.candidates(composing.toString())
-            for (c in cands) {
-                val outC = maybeTraditional(c)
-                candidateBar.addView(
-                    candButton(outC) { commitTextAndClear(outC, trackPrediction = true, predictionKey = c) }
-                )
-            }
-            candidateScroll.post { candidateScroll.scrollTo(0, 0) }
-            return
-        }
-
-        val rawDisplay = if (t9Mode && !englishMode && t9LockedSyl.isNotEmpty()) {
-            selectedPrefix.toString() + t9LockedSyl + composing.toString().drop(t9LockedSyl.length.coerceAtMost(composing.length))
-        } else if (!t9Mode && !englishMode && shuangpinScheme != ShuangpinScheme.NONE && composing.isNotEmpty()) {
-            selectedPrefix.toString() + engine.decodeShuangpin(shuangpinScheme, composing.toString())
-        } else {
-            selectedPrefix.toString() + composing.toString()
-        }
-        // 组合原文预览（点击可直接上屏当前组合原文）
-        candidateBar.addView(
-            candButton(rawDisplay, textColor = palette.textAccent) {
-                commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
-            }
-        )
-        // 26 键中文组合态快捷分词符 '（如 xi'an -> 西安）
-        if (!t9Mode && !englishMode && composing.isNotEmpty() && !composing.endsWith('\'')) {
-            candidateBar.addView(
-                candButton("'", textColor = palette.textGold) {
-                    composing.append('\'')
-                    sessionPinyin.append('\'')
-                    syncComposingToEditor()
-                    updateCandidates()
-                }.apply { textSize = 16f }
-            )
-        }
-
-        if (composing.isNotEmpty()) {
-            // 快捷短语（常用语）优先展示
-            if (!t9Mode && !isPasswordField) {
-                for (phrase in QuickPhrases.match(quickPhrases, composing.toString())) {
-                    val shortLabel = if (phrase.length > 14) "⚡${phrase.take(14)}…" else "⚡$phrase"
-                    candidateBar.addView(
-                        candButton(shortLabel, textColor = palette.textGold) {
-                            commitTextAndClear(selectedPrefix.toString() + phrase, trackPrediction = false)
-                        }
-                    )
-                }
-            }
-            if (isEnglishComposingMode()) {
-                for (eng in EnglishDict.candidates(composing.toString())) {
-                    candidateBar.addView(
-                        candButton(eng, onLongClick = {
-                            val removed = EnglishDict.removeUserWord(this, eng)
-                            Toast.makeText(
-                                this,
-                                if (removed) "已从常用英文词移除「$eng」" else "「$eng」为系统词库词条",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            if (removed) updateCandidates()
-                        }) {
-                            if (!isPasswordField) EnglishDict.recordWord(this, eng)
-                            commitTextAndClear("$eng ", trackPrediction = false)
-                            lastSpaceTapTime = System.currentTimeMillis()
-                            maybeAutoCapEnglish()
-                        }
-                    )
-                }
-                candidateScroll.post { candidateScroll.scrollTo(0, 0) }
-                return
-            }
-            val cands = queryPinyinCandidates(composing.toString())
-            val shownLower = HashSet<String>(cands.size)
-            for (c in cands) {
-                val displayText = maybeTraditional(c.text)
-                shownLower.add(c.text.lowercase())
-                candidateBar.addView(
-                    candButton(displayText, onLongClick = {
-                        val py = if (t9Mode) "" else composing.toString()
-                        val removed = engine.removeUserWord(py, c.text)
-                        Toast.makeText(
-                            this,
-                            if (removed) "已从常用词移除「$displayText」" else "「$displayText」为系统词库词条",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        if (removed) updateCandidates()
-                    }) { selectCandidate(c) }
-                )
-            }
-            // 中英混输：在中文候选之后补充英文单词候选（去重且保留已选前缀）
-            if (!t9Mode && !englishMode && composing.length >= 2 &&
-                composing.all { it in 'a'..'z' }
-            ) {
-                for (eng in EnglishDict.candidates(composing.toString(), 3)) {
-                    if (shownLower.add(eng.lowercase())) {
-                        candidateBar.addView(
-                            candButton("EN:$eng", textColor = palette.textAccent) {
-                                if (!isPasswordField) EnglishDict.recordWord(this, eng)
-                                commitTextAndClear(selectedPrefix.toString() + "$eng ", trackPrediction = false)
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        candidateScroll.post { candidateScroll.scrollTo(0, 0) }
-    }
-
-    private fun candButton(
-        label: String,
-        textColor: Int = palette.textPrimary,
-        onLongClick: (() -> Unit)? = null,
-        click: () -> Unit
-    ) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        textSize = 16f
-        setTextColor(textColor)
-        background = makeKeyBg(0x00000000, palette.funcPressed)
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = 0
-        minimumHeight = 0
-        gravity = Gravity.CENTER
-        includeFontPadding = false
-        setPadding(dp(10), 0, dp(10), 0)
-        layoutParams = LinearLayout.LayoutParams(-2, -1)
-        setOnClickListener { click() }
-        if (onLongClick != null) {
-            setOnLongClickListener {
-                vibrate(this, HapticFeedbackConstants.LONG_PRESS)
-                onLongClick()
-                true
-            }
-        }
-    }
-
+    internal val candButtonPool = ArrayDeque<Button>(32)
+    internal val candButtonTag = Any()
+
+    // 候选栏渲染逻辑已拆分至 CandidateBar.kt
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         stopVoiceRecognition()

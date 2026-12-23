@@ -247,26 +247,42 @@ object Shuangpin {
         }
         val decoded = sb.toString()
 
-        // 微软双拼 ly/ny 等存在双解（lv/ling、nv/ning）时生成最多 2 条备选解码串及其独立的段结束偏移
-        val alts = ArrayList<Pair<String, IntArray>>(2)
-        for (idx in altOptions.indices) {
-            val opts = altOptions[idx]
-            if (opts.size > 1) {
-                for (optIdx in 1 until opts.size) {
-                    val copy = ArrayList(outSegs)
-                    copy[idx] = opts[optIdx]
-                    val altSb = StringBuilder()
-                    val altEnds = IntArray(copy.size)
-                    for ((k, seg) in copy.withIndex()) {
-                        if (k > 0) altSb.append('\'')
-                        altSb.append(seg)
-                        altEnds[k] = altSb.length
-                    }
-                    alts.add(altSb.toString() to altEnds)
-                    if (alts.size >= 2) break
+        // 多歧义段笛卡尔展开（如微软双拼 ly/ny 连续出现时同时覆盖 lv'nv、ling'nv、lv'ning、ling'ning），上限 6 条
+        val maxAlts = 6
+        val alts = ArrayList<Pair<String, IntArray>>(maxAlts)
+        val ambigIndices = altOptions.indices.filter { altOptions[it].size > 1 }
+        if (ambigIndices.isNotEmpty()) {
+            val cur = ArrayList(outSegs)
+            fun emitCur() {
+                val altSb = StringBuilder()
+                val altEnds = IntArray(cur.size)
+                for ((k, seg) in cur.withIndex()) {
+                    if (k > 0) altSb.append('\'')
+                    altSb.append(seg)
+                    altEnds[k] = altSb.length
+                }
+                val s = altSb.toString()
+                if (s != decoded && alts.none { it.first == s }) {
+                    alts.add(s to altEnds)
                 }
             }
-            if (alts.size >= 2) break
+            // 先单段替换，再多段组合，保证单点歧义优先、长句不遗漏多歧义组合
+            fun dfs(ambigPos: Int, changed: Boolean) {
+                if (alts.size >= maxAlts) return
+                if (ambigPos == ambigIndices.size) {
+                    if (changed) emitCur()
+                    return
+                }
+                val segIdx = ambigIndices[ambigPos]
+                val opts = altOptions[segIdx]
+                for (optIdx in opts.indices) {
+                    if (alts.size >= maxAlts) return
+                    cur[segIdx] = opts[optIdx]
+                    dfs(ambigPos + 1, changed || optIdx > 0)
+                }
+                cur[segIdx] = opts[0]
+            }
+            dfs(0, false)
         }
         return DecodeResult(decoded, allDecoded, decEnds, segRawEnds.toIntArray(), alts)
     }

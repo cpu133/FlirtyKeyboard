@@ -1,0 +1,182 @@
+package com.flirty.ime
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PinyinCoreTest {
+    private val dict = mapOf(
+        "yan" to "眼言严演岩烟炎闫艳延",
+        "yang" to "养样阳杨扬洋",
+        "ge" to "个哥歌葛格",
+        "e" to "饿鹅俄",
+        "ni" to "你尼妮",
+        "hao" to "好号浩",
+        "wo" to "我",
+        "xi" to "西喜系",
+        "huan" to "欢换",
+        "ma" to "吗马",
+        "nang" to "囊",
+        "lang" to "浪",
+        "ch" to "车吃",
+        "c" to "策侧",
+        "eshi" to "事",
+        "lan" to "蓝兰懒",
+        "nan" to "男南难",
+        "jie" to "姐接解",
+        "ji" to "机鸡记",
+        "xie" to "写谢鞋",
+        "xing" to "星行兴",
+        "bie" to "别鳖",
+        "bi" to "比笔必",
+        "men" to "们门闷"
+    )
+
+    private fun core(): PinyinCore {
+        val c = PinyinCore(dict)
+        c.updateWords(
+            mapOf(
+                "yange" to listOf(
+                    WordEntry("严格", 13123), WordEntry("沿革", 9491), WordEntry("阉割", 9023),
+                    WordEntry("养鹅", 8219), WordEntry("演个", 7454), WordEntry("岩鸽", 6753),
+                    WordEntry("艳歌", 6746), WordEntry("延搁", 6581)
+                ),
+                "nihao" to listOf(WordEntry("你好", 9000)),
+                "woxihuanni" to listOf(WordEntry("我喜欢你", 9000)),
+                "ceshi" to listOf(WordEntry("测试", 8000)),
+                "women" to listOf(WordEntry("我们", 13000))
+            )
+        )
+        return c
+    }
+
+    @Test
+    fun kBestYangePutsStrictFirstAndKeepsWordEntries() {
+        val results = core().buildKBestSentences("yange", fuzzyEnabled = false, rules = emptySet(), k = 8)
+        assertEquals("严格", results.first())
+        assertTrue("沿革" in results)
+        assertTrue(results.size >= 3)
+    }
+
+    @Test
+    fun twoSyllableCombosCoverYanGeAndPseudoYangGe() {
+        val c = core()
+        val groups = c.twoSyllableComboGroups("yange", fuzzyEnabled = false, rules = emptySet())
+        val yanGe = groups.firstOrNull { it.leftLen == 3 }?.combos?.map { it.first } ?: emptyList()
+        assertTrue("演歌" in yanGe)
+        assertTrue("岩哥" in yanGe)
+        assertTrue("严哥" in yanGe)
+        val pseudo = c.pseudoYangGeCombos("yange", fuzzyEnabled = false, rules = emptySet()).map { it.first }
+        assertTrue("阳哥" in pseudo)
+        assertTrue("养歌" in pseudo)
+    }
+
+    @Test
+    fun singleSyllableYangReturnsTopChars() {
+        val results = core().buildKBestSentences("yang", fuzzyEnabled = false, rules = emptySet(), k = 8)
+        assertEquals("养", results.first())
+        assertTrue("样" in results)
+        assertTrue("阳" in results)
+    }
+
+    @Test
+    fun segmentedSentenceUsesCrossSegmentWord() {
+        val result = core().buildKBestSegmentedSentence(
+            listOf("wo", "xi", "huan", "ni"), fuzzyEnabled = false, rules = emptySet()
+        )
+        assertEquals("我喜欢你", result)
+    }
+
+    @Test
+    fun typoSwapAndInsertFindNiHao() {
+        val c = core()
+        assertTrue("你好" in c.correctTypoCandidates("nihoa", fuzzyEnabled = false, rules = emptySet(), swapWordsOnly = true))
+        assertTrue("你好" in c.correctTypoCandidates("niho", fuzzyEnabled = false, rules = emptySet(), swapWordsOnly = false))
+    }
+
+    @Test
+    fun fuzzyWordLookupExpandsChToC() {
+        val found = core().expandFuzzyWordLookups(
+            "cheshi", fuzzyEnabled = true, rules = setOf(FuzzyPinyin.KEY_C_CH)
+        )
+        assertTrue("测试" in found)
+    }
+
+    @Test
+    fun t9Conversion() {
+        val c = core()
+        assertEquals("96", c.pinyinToT9("wo"))
+        assertEquals("92643", c.pinyinToT9("yange"))
+        assertEquals('3', c.charToT9Digit('e'))
+    }
+
+    @Test
+    fun prefixKeysBinarySearchExcludesExactKey() {
+        val bucket = listOf(
+            "yang" to listOf(WordEntry("养", 10)),
+            "yangguan" to listOf(WordEntry("阳光", 20)),
+            "yangge" to listOf(WordEntry("阳歌", 5)),
+            "yan" to listOf(WordEntry("眼", 30))
+        ).sortedBy { it.first }
+        val keys = core().prefixKeys(bucket, "yang").map { it.first }
+        assertEquals(listOf("yangge", "yangguan"), keys)
+    }
+
+    @Test
+    fun kBestNiHaoPrefersWholeWord() {
+        val results = core().buildKBestSentences("nihao", fuzzyEnabled = false, rules = emptySet(), k = 8)
+        assertEquals("你好", results.first())
+    }
+
+    @Test
+    fun pseudoYangGeDoesNotTriggerOnXieJieBie() {
+        val c = core()
+        assertTrue(c.pseudoYangGeCombos("xie", fuzzyEnabled = false, rules = emptySet()).isEmpty())
+        assertTrue(c.pseudoYangGeCombos("jie", fuzzyEnabled = false, rules = emptySet()).isEmpty())
+        assertTrue(c.pseudoYangGeCombos("bie", fuzzyEnabled = false, rules = emptySet()).isEmpty())
+        val xinge = c.pseudoYangGeCombos("xinge", fuzzyEnabled = false, rules = emptySet()).map { it.first }
+        assertTrue("星哥" in xinge)
+    }
+
+    @Test
+    fun fuzzyLookupMergesVariantSyllableChars() {
+        val merged = core().lookupSyllableChars("lan", fuzzyEnabled = true, rules = setOf(FuzzyPinyin.KEY_N_L))
+        assertTrue(merged != null && '蓝' in merged && '男' in merged)
+    }
+
+    @Test
+    fun t9SentencePrefersWholeWordAndRespectsLock() {
+        val c = core()
+        val t9Syls = mapOf(
+            "96" to listOf("wo"),
+            "636" to listOf("men"),
+            "64" to listOf("ni"),
+            "426" to listOf("hao")
+        )
+        val t9Words = mapOf(
+            "96636" to listOf("women" to WordEntry("我们", 13000)),
+            "64426" to listOf("nihao" to WordEntry("你好", 12000))
+        )
+        assertEquals(
+            "我们",
+            c.buildBestT9Sentence("96636", "", t9Syls, t9Words, fuzzyEnabled = false, rules = emptySet())
+        )
+        assertEquals(
+            "你好",
+            c.buildBestT9Sentence("64426", "ni", t9Syls, t9Words, fuzzyEnabled = false, rules = emptySet())
+        )
+    }
+
+    @Test
+    fun topPrefixWordsReturnsHighestFreqFirst() {
+        val bucket = listOf(
+            "yang" to listOf(WordEntry("养", 10)),
+            "yangguan" to listOf(WordEntry("阳光", 9500)),
+            "yangge" to listOf(WordEntry("阳歌", 5000)),
+            "yangguang" to listOf(WordEntry("阳光灿烂", 12000)),
+            "yan" to listOf(WordEntry("眼", 30))
+        ).sortedBy { it.first }
+        val top = core().topPrefixWords(bucket, "yang", limit = 2)
+        assertEquals(listOf("阳光灿烂", "阳光"), top)
+    }
+}

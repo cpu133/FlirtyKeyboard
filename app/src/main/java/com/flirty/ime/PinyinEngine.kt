@@ -6,7 +6,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.ln
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 拼音候选词项：text 为展示/上屏文本，consumed 为消耗的拼音字母数（用于分段选词）。 */
 data class Candidate(val text: String, val consumed: Int)
@@ -21,7 +23,8 @@ data class Candidate(val text: String, val consumed: Int)
  */
 class PinyinEngine(
     context: Context,
-    private val onWordsLoaded: (() -> Unit)? = null
+    private val onWordsLoaded: (() -> Unit)? = null,
+    private val onT9Loaded: (() -> Unit)? = null
 ) {
 
     private val appContext = context.applicationContext
@@ -32,6 +35,7 @@ class PinyinEngine(
         set(value) {
             field = value
             prefs.edit().putBoolean("fuzzy_pinyin", value).apply()
+            bumpVersion()
         }
 
     @Volatile
@@ -41,6 +45,7 @@ class PinyinEngine(
     fun reloadFuzzyRules() {
         fuzzyPinyin = prefs.getBoolean("fuzzy_pinyin", false)
         enabledFuzzyRules = FuzzyPinyin.loadEnabledRules(appContext)
+        bumpVersion()
     }
 
     private val dict: Map<String, String> = run {
@@ -56,11 +61,46 @@ class PinyinEngine(
         m
     }
 
-    @Volatile
-    private var words: Map<String, List<String>> = emptyMap()
+    /** 纯逻辑核心（零 Context），注入 dict 与用户词频快照。 */
+    private val core = PinyinCore(dict) { py ->
+        synchronized(userFreq) {
+            userFreq[py]?.entries?.sortedByDescending { it.value }?.map { it.key to it.value }.orEmpty()
+        }
+    }
 
     @Volatile
-    private var wordsByFirstChar: Map<Char, List<Pair<String, List<String>>>> = emptyMap()
+    private var cacheVersion: Int = 0
+
+    private val cacheLock = Any()
+    private val candidateCache = LinkedHashMap<String, List<Candidate>>(256, 0.75f, true)
+
+    private fun bumpVersion() {
+        cacheVersion++
+        synchronized(cacheLock) { candidateCache.clear() }
+    }
+
+    private fun cacheGet(key: String): List<Candidate>? = synchronized(cacheLock) { candidateCache[key] }
+
+    private fun cachePut(key: String, value: List<Candidate>) {
+        synchronized(cacheLock) {
+            candidateCache[key] = value
+            while (candidateCache.size > 256) {
+                val it = candidateCache.entries.iterator()
+                it.next()
+                it.remove()
+            }
+        }
+    }
+
+    @Volatile
+    private var words: Map<String, List<WordEntry>> = emptyMap()
+
+    @Volatile
+    private var wordsByFirstChar: Map<Char, List<Pair<String, List<WordEntry>>>> = emptyMap()
+
+    /** 缩写匹配高频子集：words.txt 文件顺序前 40,000 个 key（按全局词频排序）。 */
+    @Volatile
+    private var highFreqAbbr: List<Pair<String, List<WordEntry>>> = emptyList()
 
     /** 首字 -> 高频词（联想兜底用） */
     @Volatile
@@ -82,11 +122,50 @@ class PinyinEngine(
 
     /** 九宫格词库索引：T9数字串 -> [(全拼, 词条)]，保持词频顺序。 */
     @Volatile
-    private var t9Words: Map<String, List<Pair<String, String>>> = emptyMap()
+    private var t9Words: Map<String, List<Pair<String, WordEntry>>> = emptyMap()
 
     /** 九宫格词库按首数字分桶，用于前缀联想。 */
     @Volatile
-    private var t9WordsByFirstDigit: Map<Char, List<Pair<String, Pair<String, String>>>> = emptyMap()
+    private var t9WordsByFirstDigit: Map<Char, List<Pair<String, Pair<String, WordEntry>>>> = emptyMap()
+
+    @Volatile
+    private var t9Ready: Boolean = false
+
+    private val t9Building = AtomicBoolean(false)
+
+    /** 词库加载完成后按需构建 T9 索引（懒加载，避免首屏与全拼查询争抢主线程资源）。 */
+    fun preloadT9Index() = ensureT9Index()
+
+    fun ensureT9Index() {
+        if (t9Ready || words.isEmpty()) return
+        if (!t9Building.compareAndSet(false, true)) return
+        Thread({
+            try {
+                val t9Map = HashMap<String, ArrayList<Pair<String, WordEntry>>>(words.size)
+                val t9Buckets = HashMap<Char, ArrayList<Pair<String, Pair<String, WordEntry>>>>(9)
+                for ((key, entries) in words) {
+                    val t9 = core.pinyinToT9(key)
+                    if (t9.isEmpty() || t9[0] !in '2'..'9') continue
+                    val t9List = t9Map.getOrPut(t9) { ArrayList() }
+                    val firstDigitBucket = t9Buckets.getOrPut(t9[0]) { ArrayList() }
+                    for (entry in entries) {
+                        val pair = key to entry
+                        t9List.add(pair)
+                        if (firstDigitBucket.size < 12000) {
+                            firstDigitBucket.add(t9 to pair)
+                        }
+                    }
+                }
+                t9Words = t9Map
+                t9WordsByFirstDigit = t9Buckets
+                t9Ready = true
+                onT9Loaded?.invoke()
+            } catch (_: Throwable) {
+            } finally {
+                t9Building.set(false)
+            }
+        }, "PinyinT9IndexBuilder").start()
+    }
 
     /** 个人自学习词频：pinyin -> { word -> count } */
     private val userFreq = HashMap<String, MutableMap<String, Int>>()
@@ -269,20 +348,30 @@ class PinyinEngine(
         Thread({
             loadUserDict(clearFirst = false)
             try {
-                val m = LinkedHashMap<String, List<String>>(48000)
-                val buckets = HashMap<Char, ArrayList<Pair<String, List<String>>>>(26)
+                val m = LinkedHashMap<String, List<WordEntry>>(150000)
+                val buckets = HashMap<Char, ArrayList<Pair<String, List<WordEntry>>>>(26)
                 val firstWords = HashMap<Char, ArrayList<String>>(2048)
-                val t9Map = HashMap<String, ArrayList<Pair<String, String>>>(48000)
-                val t9Buckets = HashMap<Char, ArrayList<Pair<String, Pair<String, String>>>>(9)
+                val highFreq = ArrayList<Pair<String, List<WordEntry>>>(40000)
                 appContext.assets.open("words.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
                     for (line in lines) {
                         val sep = line.indexOf(':')
                         if (sep <= 0 || sep >= line.length - 1) continue
                         val key = line.substring(0, sep)
-                        val list = line.substring(sep + 1).split(',')
-                        m[key] = list
-                        buckets.getOrPut(key[0]) { ArrayList() }.add(key to list)
-                        for (w in list) {
+                        val entries = line.substring(sep + 1).split(',').mapNotNull { item ->
+                            val hash = item.indexOf('#')
+                            if (hash > 0) {
+                                WordEntry(item.substring(0, hash), item.substring(hash + 1).toIntOrNull() ?: 0)
+                            } else if (item.isNotEmpty()) {
+                                WordEntry(item)
+                            } else null
+                        }
+                        if (entries.isEmpty()) continue
+                        m[key] = entries
+                        val bucketPair = key to entries
+                        buckets.getOrPut(key[0]) { ArrayList() }.add(bucketPair)
+                        if (highFreq.size < 40000) highFreq.add(bucketPair)
+                        for (entry in entries) {
+                            val w = entry.word
                             if (w.length >= 2) {
                                 val fb = firstWords.getOrPut(w[0]) { ArrayList() }
                                 if (fb.size < 6) {
@@ -291,23 +380,49 @@ class PinyinEngine(
                                 }
                             }
                         }
-                        val t9 = pinyinToT9(key)
-                        val t9List = t9Map.getOrPut(t9) { ArrayList() }
-                        val firstDigitBucket = t9Buckets.getOrPut(t9[0]) { ArrayList() }
-                        for (w in list) {
-                            val pair = key to w
-                            t9List.add(pair)
-                            if (firstDigitBucket.size < 12000) {
-                                firstDigitBucket.add(t9 to pair)
+                    }
+                }
+                for (bucket in buckets.values) bucket.sortBy { it.first }
+                // 字级 Bigram / 字频（可选资产，缺失则回落字频加权）
+                var bigramMap: Map<Pair<Char, Char>, Double> = emptyMap()
+                var charFreqMap: Map<Char, Double> = emptyMap()
+                try {
+                    val b = HashMap<Pair<Char, Char>, Double>()
+                    appContext.assets.open("char_bigram.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        for (line in lines) {
+                            val sep = line.indexOf(':')
+                            if (sep < 2) continue
+                            val pair = line.substring(0, sep).split(',')
+                            if (pair.size == 2 && pair[0].length == 1 && pair[1].length == 1) {
+                                val w = line.substring(sep + 1).toDoubleOrNull() ?: continue
+                                if (w > 0) b[pair[0][0] to pair[1][0]] = ln(1.0 + w)
                             }
                         }
                     }
+                    bigramMap = b
+                } catch (_: Throwable) {
                 }
-                words = m
+                try {
+                    val c = HashMap<Char, Double>()
+                    appContext.assets.open("char_freq.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        for (line in lines) {
+                            val sep = line.indexOf(':')
+                            if (sep != 1) continue
+                            val w = line.substring(sep + 1).toDoubleOrNull() ?: continue
+                            if (w > 0) c[line[0]] = ln(1.0 + w)
+                        }
+                    }
+                    charFreqMap = c
+                } catch (_: Throwable) {
+                }
+                core.updateWords(m)
+                core.updateBigram(bigramMap)
+                core.updateCharFreq(charFreqMap)
                 wordsByFirstChar = buckets
                 wordsByFirst = firstWords
-                t9Words = t9Map
-                t9WordsByFirstDigit = t9Buckets
+                highFreqAbbr = highFreq
+                words = m
+                bumpVersion()
                 onWordsLoaded?.invoke()
             } catch (_: Throwable) {
                 // 词库加载失败时仍可使用单字表
@@ -352,6 +467,7 @@ class PinyinEngine(
             }
         } catch (_: Throwable) {
         }
+        bumpVersion()
     }
 
     /** 释放个人词频后台落盘线程池（服务销毁时调用，避免线程泄漏）。 */
@@ -391,7 +507,10 @@ class PinyinEngine(
                 }
             }
         }
-        if (removed) saveUserDictAsync()
+        if (removed) {
+            bumpVersion()
+            saveUserDictAsync()
+        }
         return removed
     }
 
@@ -460,7 +579,10 @@ class PinyinEngine(
             }
             dirty = true
         }
-        if (dirty) saveUserDictAsync()
+        if (dirty) {
+            bumpVersion()
+            saveUserDictAsync()
+        }
     }
 
     /** 记录 9 键 T9 选词，复用持久化个人词频表（键名 t9:<digits>）与上下文联想。 */
@@ -498,38 +620,16 @@ class PinyinEngine(
     }
 
     /** 展开单个音节的模糊音变体（按用户在模糊拼音设置页勾选的 12 项规则）。 */
-    private fun fuzzyVariants(syl: String): List<String> {
-        if (!fuzzyPinyin || syl.isEmpty()) return listOf(syl)
-        return FuzzyPinyin.expandSyllable(syl, enabledFuzzyRules)
-    }
+    private fun fuzzyVariants(syl: String): List<String> =
+        core.fuzzyVariants(syl, fuzzyPinyin, enabledFuzzyRules)
 
-    /** 查询单个音节的候选字（支持模糊音合并，精确匹配优先）。 */
-    private fun lookupSyllableChars(syl: String): String? {
-        val exact = dict[syl]
-        if (!fuzzyPinyin) return exact
-        val variants = fuzzyVariants(syl)
-        if (variants.size == 1) return exact
-        val sb = StringBuilder()
-        val seen = HashSet<Char>()
-        for (v in variants) {
-            val chars = dict[v] ?: continue
-            for (c in chars) {
-                if (seen.add(c)) sb.append(c)
-            }
-        }
-        return if (sb.isEmpty()) null else sb.toString()
-    }
+    /** 查询单个音节的候选字（精确匹配优先，委托 PinyinCore）。 */
+    private fun lookupSyllableChars(syl: String): String? =
+        core.lookupSyllableChars(syl.lowercase(), fuzzyPinyin, enabledFuzzyRules)
 
     /** input 是否为 full 的子序列（首字母须一致，用于缩写拼音匹配）。 */
-    private fun isSubseq(input: String, full: String): Boolean {
-        if (input.isEmpty() || full.isEmpty() || input[0] != full[0]) return false
-        var i = 0
-        for (c in full) {
-            if (i < input.length && input[i] == c) i++
-            if (i == input.length) return true
-        }
-        return false
-    }
+    private fun isSubseq(input: String, full: String): Boolean =
+        input.isNotEmpty() && full.isNotEmpty() && input[0] == full[0] && core.isSubseq(input, full)
 
     /** 兼容旧调用，返回纯文本候选列表。 */
     fun candidates(pinyin: String, limit: Int = 20): List<String> =
@@ -628,6 +728,13 @@ class PinyinEngine(
             }
         }
 
+        val cacheKey = if (lower.contains('\'')) null else
+            "$lower|$fuzzyPinyin|${enabledFuzzyRules.hashCode()}|$cacheVersion|$limit|${words.isEmpty()}"
+        var useCache = cacheKey != null
+        if (cacheKey != null) {
+            cacheGet(cacheKey)?.let { return it }
+        }
+
         // 0. 含手动分词符 '（如 xi'an -> 西安、xi'an'shi -> 西安市、双拼解码串 wo'xi'huan'ni）
         if (lower.contains('\'')) {
             val segList = ArrayList<String>()
@@ -653,17 +760,17 @@ class PinyinEngine(
             val lastSeg = segList.last()
             val lastSegValid = lookupSyllableChars(lastSeg) != null ||
                 words.containsKey(lastSeg) ||
-                (lastSeg.length >= 2 && buildBestSentence(lastSeg) != null)
+                (lastSeg.length >= 2 && core.buildKBestSentences(lastSeg, fuzzyPinyin, enabledFuzzyRules, k = 1).isNotEmpty())
 
             // 0.1 个人词频与词库整词命中（过滤字数少于分词段数的歧义单字，如 xi'an 过滤掉「先」）
             for (w in userCandidatesFor(lower)) addCand(w, n)
             for (w in userCandidatesFor(joined)) {
                 if (w.length >= segCount) addCand(w, n)
             }
-            val exactWords = words[joined].orEmpty().filter { it.length >= segCount }
+            val exactWords = core.wordTexts(joined).filter { it.length >= segCount }
             for (w in exactWords) addCand(w, n)
             if (fuzzyPinyin && joined.length <= 12) {
-                for (w in expandFuzzyWordLookups(joined)) {
+                for (w in core.expandFuzzyWordLookups(joined, fuzzyPinyin, enabledFuzzyRules)) {
                     if (w.length >= segCount) addCand(w, n)
                 }
             }
@@ -672,18 +779,14 @@ class PinyinEngine(
             if (!lastSegValid && joined.length in 2..14) {
                 val bucket = wordsByFirstChar[joined[0]]
                 if (bucket != null) {
-                    bucket.asSequence()
-                        .filter { it.first.length > joined.length && it.first.startsWith(joined) }
-                        .flatMap { it.second.asSequence() }
-                        .filter { it.length >= segCount }
-                        .take(6)
+                    core.topPrefixWords(bucket, joined, limit = 6, minWordLen = segCount)
                         .forEach { addCand(it, n) }
                 }
             }
 
             // 0.3 分词对齐整句 DP（支持 3 字以上双拼长句 wo'xi'huan'ni -> 我喜欢你）
             if (lastSegValid) {
-                buildBestSegmentedSentence(segList)?.let { addCand(it, n) }
+                core.buildKBestSegmentedSentence(segList, fuzzyPinyin, enabledFuzzyRules)?.let { addCand(it, n) }
             }
 
             // 0.4 多段前缀选词（从 segCount-1 递减到 2，让长句可按词分段选择）
@@ -695,11 +798,11 @@ class PinyinEngine(
                     for (w in userCandidatesFor(prefixJoined).take(2)) {
                         if (w.length >= k) addCand(w, consumeLen)
                     }
-                    words[prefixJoined]?.filter { it.length >= k }?.take(2)?.forEach {
+                    core.wordTexts(prefixJoined).filter { it.length >= k }.take(2).forEach {
                         addCand(it, consumeLen)
                     }
                     if (k >= 2 && result.size < limit) {
-                        buildBestSegmentedSentence(segList.subList(0, k))?.let {
+                        core.buildKBestSegmentedSentence(segList.subList(0, k), fuzzyPinyin, enabledFuzzyRules)?.let {
                             addCand(it, consumeLen)
                         }
                     }
@@ -732,16 +835,17 @@ class PinyinEngine(
         // 1.5 日期 / 时间 / 星期快捷候选（rq / sj / xq）
         val dtShorts = dateTimeShortcuts(lower)
         if (dtShorts.isNotEmpty()) {
+            useCache = false
             // 先放精确词首位（如「日期」「时间」），紧接着放动态日期/时间
-            words[lower]?.firstOrNull()?.let { addCand(it, n) }
+            core.wordTexts(lower).firstOrNull()?.let { addCand(it, n) }
             for (dt in dtShorts) addCand(dt, n)
         }
 
         // 2. 精确词库命中（含模糊音变体）
-        val exactWords = words[lower] ?: emptyList()
+        val exactWords = core.wordEntries(lower)
         // 模糊音展开与精确词并存（cheshi 既出「车市」也出「测试」），仅短串才展开
         val fuzzyExactWords = if (fuzzyPinyin && n <= 12) {
-            expandFuzzyWordLookups(lower)
+            core.expandFuzzyWordLookups(lower, fuzzyPinyin, enabledFuzzyRules)
         } else {
             emptyList()
         }
@@ -750,7 +854,8 @@ class PinyinEngine(
         val singleChars = lookupSyllableChars(lower)?.map { it.toString() } ?: emptyList()
 
         // 4. 整句动态规划切分（优先整词 > 高频单字），解决长句如 woxihuanni / womendoushizhongguoren
-        val sentenceBest = buildBestSentence(lower)
+        val kBest = core.buildKBestSentences(lower, fuzzyPinyin, enabledFuzzyRules, k = 8)
+        val sentenceBest = kBest.firstOrNull()
 
         // 5. 中英混输（精确 + 前缀）
         val engExact = englishWords[lower] ?: emptyList()
@@ -764,18 +869,19 @@ class PinyinEngine(
 
         // 6. 词库前缀与缩写
         val bucket = wordsByFirstChar[lower[0]]
-        val prefix = if (bucket != null && n in 2..12) {
-            bucket.asSequence()
-                .filter { it.first.length > n && it.first.startsWith(lower) }
-                .flatMap { it.second.asSequence() }
-                .take(6)
-                .toList()
+        // 前缀：二分定位后单趟维护 Top-6 高频词（保留词频用于输入中联想前置）
+        val prefixEntries = if (bucket != null && n in 2..12) {
+            core.topPrefixEntries(bucket, lower, limit = 6)
         } else emptyList()
+        val prefix = prefixEntries.map { it.word }
+        // 高权重前缀整词（log1p(权重)*1000 >= 10500，约对应原始权重 >= 3.6 万），供 composing 期间提前联想
+        val hotPrefixWords = prefixEntries.filter { it.freq >= 10500 }.take(3).map { it.word }
 
-        val abbr = if (bucket != null && n in 2..8 && prefix.size < 6) {
-            bucket.asSequence()
+        // 缩写：只扫高频子集（文件顺序前 40,000 key），避免整桶线性扫描
+        val abbr = if (n in 2..8 && prefix.size < 6) {
+            highFreqAbbr.asSequence()
                 .filter { !it.first.startsWith(lower) && isSubseq(lower, it.first) }
-                .flatMap { it.second.asSequence() }
+                .flatMap { it.second.map { e -> e.word }.asSequence() }
                 .take(6 - prefix.size)
                 .toList()
         } else emptyList()
@@ -783,25 +889,52 @@ class PinyinEngine(
         val segmentable = singleChars.isNotEmpty() || sentenceBest != null || exactWords.isNotEmpty() || fuzzyExactWords.isNotEmpty()
 
         if (segmentable) {
-            // 整串精确词 > 模糊词 > 整句 DP > 可切分歧义串的轻量相邻颠倒纠错 > 单音节字
-            for (w in exactWords) addCand(w, n)
+            // 分层：高频精确词（前 3）> 模糊词 > 2 音节组合/K-Best（保留 6 个槽位）> 纠错 > 单音节 > 低频精确词
+            for (w in exactWords.take(3)) addCand(w.word, n)
             for (w in fuzzyExactWords) addCand(w, n)
-            if (sentenceBest != null) addCand(sentenceBest, n)
+            if (n <= 6) {
+                val groups = core.twoSyllableComboGroups(lower, fuzzyPinyin, enabledFuzzyRules)
+                if (groups.isNotEmpty()) {
+                    var added = 0
+                    var idx = 0
+                    while (added < 6) {
+                        var progressed = false
+                        for (group in groups) {
+                            if (idx < group.combos.size && added < 6) {
+                                addCand(group.combos[idx].first, n)
+                                added++
+                                progressed = true
+                            }
+                        }
+                        if (!progressed) break
+                        idx++
+                    }
+                }
+                for (combo in core.pseudoYangGeCombos(lower, fuzzyPinyin, enabledFuzzyRules).take(6)) {
+                    addCand(combo.first, n)
+                }
+            }
+            for (w in kBest.take(4)) addCand(w, n)
             // 即使可被切分为生僻字组合（如 mieyou→灭有、kuiale→亏阿了），无精确词/单音节时仍尝试相邻交换纠错
             if (exactWords.isEmpty() && fuzzyExactWords.isEmpty() && singleChars.isEmpty() && n in 4..10) {
-                for (c in correctTypoCandidates(lower, swapWordsOnly = true)) addCand(c, n)
+                for (c in core.correctTypoCandidates(lower, fuzzyPinyin, enabledFuzzyRules, swapWordsOnly = true)) addCand(c, n)
             }
             if (singleChars.isNotEmpty()) {
-                for (c in singleChars.take(3)) addCand(c, n)
+                // 单音节输入（如 wo / ni）：前 2 个高频单字后紧跟高权前缀整词（如 我们/我的），再补其余单字
+                for (c in singleChars.take(2)) addCand(c, n)
                 for (e in engExact) addCand(e, n)
-                for (c in singleChars.drop(3)) addCand(c, n)
+                for (w in hotPrefixWords) addCand(w, n)
+                for (c in singleChars.drop(2)) addCand(c, n)
             } else {
                 for (e in engExact) addCand(e, n)
+                for (w in hotPrefixWords.take(2)) addCand(w, n)
             }
+            // 低频精确词垫底（高频前 3 已在上面加入）
+            for (w in exactWords.drop(3)) addCand(w.word, n)
         } else {
             // 非完整拼音（如 ok / wifi / github / nihoa / mihao）：
             // 先尝试智能拼写纠错（相邻颠倒 / QWERTY 邻键误触），再给英文精确/前缀
-            val corrected = correctTypoCandidates(lower)
+            val corrected = core.correctTypoCandidates(lower, fuzzyPinyin, enabledFuzzyRules, swapWordsOnly = false, allowEditDistance = true)
             for (e in engExact) addCand(e, n)
             for (c in corrected) addCand(c, n)
             // 部分输入（如 zhich）：前缀词/缩写词提前出现
@@ -818,17 +951,16 @@ class PinyinEngine(
                 val sub = lower.substring(0, len)
                 val userSub = userCandidatesFor(sub)
                 for (w in userSub.take(2)) addCand(w, len)
-                val subWords = words[sub]
-                if (subWords != null) {
-                    for (w in subWords.take(2)) addCand(w, len)
-                }
+                for (w in core.wordTexts(sub).take(2)) addCand(w, len)
             }
-            // 首音节单字兜底（最长匹配首个合法音节）
+            // 首音节单字兜底：同时取最长与次长合法音节（如 yang 与 yan），避免只出 yang 前 6 字
+            var foundSyllables = 0
             for (len in minOf(6, n - 1) downTo 1) {
+                if (foundSyllables >= 2) break
                 val chars = lookupSyllableChars(lower.substring(0, len))
                 if (chars != null) {
                     for (c in chars.take(6)) addCand(c.toString(), len)
-                    break
+                    foundSyllables++
                 }
             }
         }
@@ -840,216 +972,18 @@ class PinyinEngine(
             for (e in engPrefix) addCand(e, n)
         }
 
-        return result.take(limit)
-    }
-
-    /** 分词边界对齐的整句 DP：强制尊重 ' 分段边界，同时匹配跨段多音节词条。 */
-    private fun buildBestSegmentedSentence(segs: List<String>): String? {
-        val m = segs.size
-        if (m == 0) return null
-        val dpScore = IntArray(m + 1) { Int.MIN_VALUE / 4 }
-        val dpText = arrayOfNulls<String>(m + 1)
-        dpScore[0] = 0
-        dpText[0] = ""
-
-        for (i in 0 until m) {
-            if (dpText[i] == null) continue
-            val baseScore = dpScore[i]
-            val baseText = dpText[i]!!
-
-            // 1. 尝试合并 2..6 个连续分段查整词（含个人词频与模糊音）
-            val maxSpan = minOf(6, m - i)
-            val spanBuf = StringBuilder()
-            for (span in 1..maxSpan) {
-                spanBuf.append(segs[i + span - 1])
-                val sub = spanBuf.toString()
-                if (span >= 2) {
-                    val userBest = userCandidatesFor(sub).firstOrNull { it.length >= span }
-                    val dictBest = words[sub]?.firstOrNull { it.length >= span }
-                    val fuzzyBest = if (userBest == null && dictBest == null && fuzzyPinyin && sub.length <= 12) {
-                        expandFuzzyWordLookups(sub).firstOrNull { it.length >= span }
-                    } else null
-                    val w = userBest ?: dictBest ?: fuzzyBest
-                    if (w != null) {
-                        val bonus = if (userBest != null) 28 else if (dictBest != null) 24 else 18
-                        val candScore = baseScore + sub.length * 12 + span * 16 + bonus
-                        if (candScore > dpScore[i + span]) {
-                            dpScore[i + span] = candScore
-                            dpText[i + span] = baseText + w
-                        }
-                    }
-                } else {
-                    // 单个分段：优先精确词/单音节首字，再兜底整句 DP（应对类似 nihao'ma）
-                    val seg = segs[i]
-                    val exactWord = words[seg]?.firstOrNull()
-                    val sylChars = lookupSyllableChars(seg)
-                    val piece = when {
-                        sylChars != null -> sylChars[0].toString()
-                        exactWord != null -> exactWord
-                        else -> buildBestSentence(seg)
-                    } ?: continue
-                    val exactBonus = if (dict.containsKey(seg)) 3 else 0
-                    val candScore = baseScore + seg.length * 8 + exactBonus
-                    if (candScore > dpScore[i + 1]) {
-                        dpScore[i + 1] = candScore
-                        dpText[i + 1] = baseText + piece
-                    }
-                }
-            }
-        }
-        return dpText[m]
-    }
-
-    /** 整句最优路径 DP：每步尝试词库整词（奖励）或单音节首字，返回完整句子或 null。 */
-    private fun buildBestSentence(lower: String): String? {
-        val n = lower.length
-        if (n <= 1) return null
-        // dpScore[i] 越大越好（负无穷表示不可达）
-        val dpScore = IntArray(n + 1) { Int.MIN_VALUE / 4 }
-        val dpText = arrayOfNulls<String>(n + 1)
-        dpScore[0] = 0
-        dpText[0] = ""
-
-        for (i in 0 until n) {
-            if (dpText[i] == null) continue
-            val baseScore = dpScore[i]
-            val baseText = dpText[i]!!
-
-            // 1. 尝试词库整词（最长 12 字符）
-            val maxWordLen = minOf(12, n - i)
-            for (len in 2..maxWordLen) {
-                val sub = lower.substring(i, i + len)
-                val w = words[sub]?.firstOrNull() ?: continue
-                // 整词给高分奖励，倾向更长、更完整的词
-                val candScore = baseScore + len * 12 + 20
-                if (candScore > dpScore[i + len]) {
-                    dpScore[i + len] = candScore
-                    dpText[i + len] = baseText + w
-                }
-            }
-
-            // 2. 尝试单音节首字（最长 6 字符；优先采用个人常用单字以改善多音字/习惯用字）
-            val maxSylLen = minOf(6, n - i)
-            for (len in 1..maxSylLen) {
-                val sub = lower.substring(i, i + len)
-                val chars = lookupSyllableChars(sub) ?: continue
-                val userSingle = userCandidatesFor(sub).firstOrNull { it.length == 1 }
-                val firstChar = userSingle ?: chars[0].toString()
-                // 精确音节略优于模糊音节
-                val exactBonus = if (dict.containsKey(sub)) 3 else 0
-                val candScore = baseScore + len * 8 + exactBonus
-                if (candScore > dpScore[i + len]) {
-                    dpScore[i + len] = candScore
-                    dpText[i + len] = baseText + firstChar
-                }
-            }
-        }
-        return dpText[n]
-    }
-
-    /** 模糊音开启时，对两音节以内词条展开模糊变体查词库。 */
-    private fun expandFuzzyWordLookups(lower: String): List<String> {
-        val out = LinkedHashSet<String>()
-        val n = lower.length
-        for (split in 1 until n) {
-            val left = lower.substring(0, split)
-            val right = lower.substring(split)
-            if (left.length > 6 || right.length > 6) continue
-            val lv = fuzzyVariants(left).filter { dict.containsKey(it) }
-            if (lv.isEmpty()) continue
-            val rv = fuzzyVariants(right).filter { dict.containsKey(it) }
-            if (rv.isEmpty()) continue
-            for (l in lv) {
-                for (r in rv) {
-                    words[l + r]?.forEach { out.add(it) }
-                    if (out.size >= 6) return out.toList()
-                }
-            }
-        }
-        return out.toList()
-    }
-
-    /** QWERTY 邻键映射表，用于盲打单键误触纠错（如 mihao -> nihao）。 */
-    private val qwertyNeighbors: Map<Char, String> = mapOf(
-        'q' to "wa", 'w' to "qeas", 'e' to "wrds", 'r' to "etdf", 't' to "ryfg",
-        'y' to "tugh", 'u' to "yihj", 'i' to "uojk", 'o' to "ipkl", 'p' to "ol",
-        'a' to "qwsz", 's' to "awedxz", 'd' to "serfcx", 'f' to "drtgvc", 'g' to "ftyhbv",
-        'h' to "gyujnb", 'j' to "huikmn", 'k' to "jiolm", 'l' to "kop",
-        'z' to "asx", 'x' to "zsdc", 'c' to "xdfv", 'v' to "cfgb", 'b' to "vghn",
-        'n' to "bhjm", 'm' to "njk"
-    )
-
-    /**
-     * 智能拼写纠错：
-     * 1. 相邻两字母颠倒（如 nihoa -> nihao、mieyou -> meiyou、xihuna -> xihuan）
-     * 2. QWERTY 邻键单字误触（如 mihao -> nihao、xihyan -> xihuan）
-     * @param swapWordsOnly 为 true 时仅做 O(n) 相邻交换精确词匹配，供可切分但无精确词的歧义串轻量补充
-     */
-    private fun correctTypoCandidates(lower: String, swapWordsOnly: Boolean = false): List<String> {
-        val n = lower.length
-        if (n !in 2..12) return emptyList()
-        val out = LinkedHashSet<String>()
-
-        fun tryFixed(fixed: String) {
-            words[fixed]?.take(2)?.forEach { out.add(it) }
-            if (swapWordsOnly) return
-            if (out.size < 4) {
-                buildBestSentence(fixed)?.let { out.add(it) }
-            }
-            if (out.size < 4 && fixed.length <= 6) {
-                dict[fixed]?.take(2)?.forEach { out.add(it.toString()) }
-            }
-        }
-
-        // 1. 相邻字母交换（O(n)）
-        val arr = lower.toCharArray()
-        for (i in 0 until n - 1) {
-            if (arr[i] == arr[i + 1]) continue
-            val tmp = arr[i]; arr[i] = arr[i + 1]; arr[i + 1] = tmp
-            tryFixed(String(arr))
-            arr[i + 1] = arr[i]; arr[i] = tmp
-            if (out.size >= (if (swapWordsOnly) 2 else 4)) return out.toList()
-        }
-
-        if (swapWordsOnly) return out.toList()
-
-        // 2. QWERTY 邻键替换（最多 1 处误触）
-        for (i in 0 until n) {
-            val orig = arr[i]
-            val neighbors = qwertyNeighbors[orig] ?: continue
-            for (nb in neighbors) {
-                arr[i] = nb
-                val fixed = String(arr)
-                words[fixed]?.take(2)?.forEach { out.add(it) }
-                if (out.size >= 4) {
-                    arr[i] = orig
-                    return out.toList()
-                }
-            }
-            arr[i] = orig
-        }
-        return out.toList()
+        val out = result.take(limit)
+        if (useCache && cacheKey != null) cachePut(cacheKey, out)
+        return out
     }
 
     fun isValidSyllable(s: String) = lookupSyllableChars(s.lowercase()) != null
 
     // ==================== 九宫格（T9）拼音支持 ====================
 
-    fun charToT9Digit(c: Char): Char = when (c.lowercaseChar()) {
-        'a', 'b', 'c' -> '2'
-        'd', 'e', 'f' -> '3'
-        'g', 'h', 'i' -> '4'
-        'j', 'k', 'l' -> '5'
-        'm', 'n', 'o' -> '6'
-        'p', 'q', 'r', 's' -> '7'
-        't', 'u', 'v' -> '8'
-        'w', 'x', 'y', 'z' -> '9'
-        else -> '0'
-    }
+    fun charToT9Digit(c: Char): Char = core.charToT9Digit(c)
 
-    fun pinyinToT9(py: String): String = buildString(py.length) {
-        for (c in py) append(charToT9Digit(c))
-    }
+    fun pinyinToT9(py: String): String = core.pinyinToT9(py)
 
     /** 返回与当前 T9 数字串开头匹配的合法音节列表（用于九宫格左侧拼音筛选栏）。 */
     fun t9LeadingSyllables(digits: String, limit: Int = 6): List<String> {
@@ -1073,6 +1007,7 @@ class PinyinEngine(
         limit: Int = 20
     ): List<Candidate> {
         if (digits.isEmpty()) return emptyList()
+        ensureT9Index()
         val n = digits.length
         val lock = lockedPrefixPy.lowercase()
 
@@ -1103,10 +1038,14 @@ class PinyinEngine(
         // 2. 精确 T9 词库命中
         val exactPairs = t9Words[digits].orEmpty()
             .filter { lock.isEmpty() || it.first.startsWith(lock) }
-        for ((_, w) in exactPairs) addCand(w, n)
+        for ((_, entry) in exactPairs) addCand(entry.word, n)
 
-        // 3. 整句 T9 动态规划
-        val bestSentence = buildBestT9Sentence(digits, lock)
+        // 3. 整句 T9 动态规划（零拷贝直查 t9Words）
+        val bestSentence = core.buildBestT9Sentence(
+            digits, lock, t9Syllables,
+            t9Words,
+            fuzzyPinyin, enabledFuzzyRules
+        )
         if (bestSentence != null) addCand(bestSentence, n)
 
         // 4. 单音节 T9 命中（支持模糊音展开）
@@ -1129,7 +1068,7 @@ class PinyinEngine(
                 val sub = digits.substring(0, len)
                 val subPairs = t9Words[sub].orEmpty()
                     .filter { lock.isEmpty() || it.first.startsWith(lock) }
-                for ((_, w) in subPairs.take(2)) addCand(w, len)
+                for ((_, entry) in subPairs.take(2)) addCand(entry.word, len)
             }
             if (lock.isNotEmpty() && lock.length <= n) {
                 lookupSyllableChars(lock)?.take(8)?.forEach { addCand(it.toString(), lock.length) }
@@ -1153,57 +1092,12 @@ class PinyinEngine(
                         t9Key.length > n && t9Key.startsWith(digits) &&
                             (lock.isEmpty() || pair.first.startsWith(lock))
                     }
-                    .map { it.second.second }
+                    .map { it.second.second.word }
                     .take(6)
                     .forEach { addCand(it, n) }
             }
         }
 
         return result.take(limit)
-    }
-
-    private fun buildBestT9Sentence(digits: String, lock: String): String? {
-        val n = digits.length
-        if (n <= 1) return null
-        val dpScore = IntArray(n + 1) { Int.MIN_VALUE / 4 }
-        val dpText = arrayOfNulls<String>(n + 1)
-        dpScore[0] = 0
-        dpText[0] = ""
-
-        for (i in 0 until n) {
-            if (dpText[i] == null) continue
-            val baseScore = dpScore[i]
-            val baseText = dpText[i]!!
-
-            // 1. 尝试词库整词
-            val maxWordLen = minOf(12, n - i)
-            for (len in 2..maxWordLen) {
-                val sub = digits.substring(i, i + len)
-                val pair = t9Words[sub]?.firstOrNull {
-                    i > 0 || lock.isEmpty() || it.first.startsWith(lock)
-                } ?: continue
-                val candScore = baseScore + len * 12 + 20
-                if (candScore > dpScore[i + len]) {
-                    dpScore[i + len] = candScore
-                    dpText[i + len] = baseText + pair.second
-                }
-            }
-
-            // 2. 尝试单音节首字（支持模糊音）
-            val maxSylLen = minOf(6, n - i)
-            for (len in 1..maxSylLen) {
-                val sub = digits.substring(i, i + len)
-                val syl = t9Syllables[sub]?.firstOrNull {
-                    i > 0 || lock.isEmpty() || it.startsWith(lock)
-                } ?: continue
-                val ch = lookupSyllableChars(syl)?.firstOrNull() ?: continue
-                val candScore = baseScore + len * 8
-                if (candScore > dpScore[i + len]) {
-                    dpScore[i + len] = candScore
-                    dpText[i + len] = baseText + ch
-                }
-            }
-        }
-        return dpText[n]
     }
 }

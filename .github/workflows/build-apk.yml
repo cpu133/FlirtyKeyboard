@@ -45,6 +45,9 @@ jobs:
             echo "Warning: KEYSTORE_BASE64 not set, falling back to ephemeral debug keystore"
           fi
 
+      - name: Run JVM unit tests
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build debug APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

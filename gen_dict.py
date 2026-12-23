@@ -15,6 +15,7 @@
 """
 
 import argparse
+import math
 import re
 import tempfile
 import urllib.request
@@ -28,6 +29,7 @@ URLS = {
     "base.dict.yaml": "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/base.dict.yaml",
     "ext.dict.yaml": "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/ext.dict.yaml",
     "stroke.dict.yaml": "https://raw.githubusercontent.com/rime/rime-stroke/master/stroke.dict.yaml",
+    "pinyin_tone_src.txt": "https://raw.githubusercontent.com/mozillazg/pinyin-data/master/pinyin.txt",
 }
 
 # 微信日常口语 / 恋爱撩人 / 现代生活热词（合并时自动置顶，可按需追加）
@@ -175,8 +177,12 @@ def parse_rime_yaml(path: Path):
         weight = 0
         if len(parts) >= 3:
             w_str = parts[2].strip().rstrip("%")
-            if w_str.isdigit():
-                weight = int(w_str)
+            try:
+                w_val = float(w_str)
+                if w_val > 0:
+                    weight = int(round(w_val))
+            except ValueError:
+                pass
         py = py_raw.replace(" ", "").replace("ü", "v")
         if not word or not py or not re.fullmatch(r"[a-z]+", py):
             continue
@@ -212,54 +218,123 @@ def build_all(cache_dir: Path, top_words: int) -> None:
     (ASSETS_DIR / "pinyin_dict.txt").write_text("\n".join(pinyin_lines), encoding="utf-8")
     print(f"Generated pinyin_dict.txt: {len(pinyin_lines)} syllables, {len(unique_chars)} unique chars")
 
-    # 2. words.txt
+    # 2. words.txt：全局 Top 150,000 + 高频 key 每 key Top-20 保底（硬上限 250,000），词长 2-10，量化词频
     word_scores = {}
+    bigram_weights = defaultdict(int)
     for fname, bonus in [("base.dict.yaml", 200), ("ext.dict.yaml", 0)]:
+        is_base = (fname == "base.dict.yaml")
         for word, py, weight in parse_rime_yaml(cache_dir / fname):
-            if len(word) < 2 or len(word) > 6:
+            if len(word) < 2 or len(word) > 10:
                 continue
             if not all("\u4e00" <= c <= "\u9fff" for c in word):
                 continue
+            if is_base:
+                raw_w = max(1, weight)
+                for a, b in zip(word, word[1:]):
+                    bigram_weights[(a, b)] += raw_w
             score = weight + bonus
             key = (py, word)
             if score > word_scores.get(key, -1):
                 word_scores[key] = score
 
-    sorted_words = sorted(word_scores.items(), key=lambda x: -x[1])[:top_words]
-    py_to_words = {}
-    for (py, word), _ in sorted_words:
-        lst = py_to_words.setdefault(py, [])
-        if word not in lst:
-            lst.append(word)
+    # 按 key 分组并按词频降序
+    by_py = defaultdict(list)
+    for (py, word), score in word_scores.items():
+        by_py[py].append((score, word))
+    for lst in by_py.values():
+        lst.sort(key=lambda x: -x[0])
+
+    # 全局 Top-N 决定高频 key 集合
+    global_top = sorted(word_scores.items(), key=lambda x: -x[1])[:top_words]
+    hot_keys = {py for (py, _), _ in global_top}
+
+    def quantize(score):
+        return int(round(math.log1p(max(score, 0)) * 1000))
+
+    # 高频 key 每 key 取 Top-20（保底召回），总词条硬上限 250,000（超限按原始权重截断）
+    hard_cap = 250000
+    selected = []
+    for py in hot_keys:
+        for score, word in by_py[py][:20]:
+            selected.append((score, py, word))
+    if len(selected) > hard_cap:
+        selected.sort(key=lambda x: -x[0])
+        selected = selected[:hard_cap]
+
+    py_to_entries = defaultdict(list)
+    for score, py, word in selected:
+        py_to_entries[py].append((score, word))
+    py_to_entries = {
+        py: [(word, quantize(score)) for score, word in sorted(items, key=lambda x: -x[0])]
+        for py, items in py_to_entries.items()
+    }
 
     boosted_keys = []
     for py_raw, wlist in CUSTOM_TOP_WORDS.items():
         py = py_raw.lower()
         if not re.fullmatch(r"[a-z]+", py):
             continue
-        existing = py_to_words.get(py, [])
+        existing = py_to_entries.get(py, [])
         merged = []
         seen = set()
-        for w in wlist + existing:
+        for w in wlist:
             if w not in seen:
                 seen.add(w)
-                merged.append(w)
-        py_to_words[py] = merged
+                merged.append((w, 12000))
+        for w, f in existing:
+            if w not in seen:
+                seen.add(w)
+                merged.append((w, f))
+        py_to_entries[py] = merged
         boosted_keys.append(py)
 
     final_lines = []
     emitted = set()
     total_w = 0
-    for py in boosted_keys + list(py_to_words.keys()):
+    ordered_keys = boosted_keys + sorted(
+        (k for k in py_to_entries if k not in boosted_keys),
+        key=lambda k: -py_to_entries[k][0][1],
+    )
+    for py in ordered_keys:
         if py in emitted:
             continue
         emitted.add(py)
-        wlist = py_to_words[py]
-        total_w += len(wlist)
-        final_lines.append(f"{py}:{','.join(wlist)}")
+        entries = py_to_entries[py]
+        total_w += len(entries)
+        final_lines.append(f"{py}:" + ",".join(f"{w}#{f}" for w, f in entries))
 
     (ASSETS_DIR / "words.txt").write_text("\n".join(final_lines), encoding="utf-8")
-    print(f"Generated words.txt: {len(final_lines)} keys, {total_w} words")
+    print(f"Generated words.txt: {len(final_lines)} keys, {total_w} words (global top {top_words}, per-key top 20)")
+
+    # 2b. 字级 Bigram：直接由带原始权重的 base.dict.yaml 聚合，取 Top 30,000
+    top_bigrams = sorted(bigram_weights.items(), key=lambda x: -x[1])[:30000]
+    (ASSETS_DIR / "char_bigram.txt").write_text(
+        "\n".join(f"{a},{b}:{w}" for (a, b), w in top_bigrams), encoding="utf-8"
+    )
+    print(f"Generated char_bigram.txt: {len(top_bigrams)} pairs")
+
+    # 2c. 笔画引擎紧凑两字词表（按首字分组、词频降序取前 6，避免客户端重复解析 4MB words.txt）
+    two_char_by_first = defaultdict(dict)
+    for entries in py_to_entries.values():
+        for word, freq in entries:
+            if len(word) == 2 and all("\u4e00" <= c <= "\u9fff" for c in word):
+                prev = two_char_by_first[word[0]].get(word, -1)
+                if freq > prev:
+                    two_char_by_first[word[0]][word] = freq
+    stroke_word_lines = []
+    for ch in sorted(two_char_by_first.keys()):
+        top6 = [w for w, _ in sorted(two_char_by_first[ch].items(), key=lambda x: -x[1])[:6]]
+        if top6:
+            stroke_word_lines.append(f"{ch}:{','.join(top6)}")
+    (ASSETS_DIR / "stroke_words.txt").write_text("\n".join(stroke_word_lines), encoding="utf-8")
+    print(f"Generated stroke_words.txt: {len(stroke_word_lines)} head chars")
+
+    # 2c. 字频表（8105 单字权重最大值）
+    (ASSETS_DIR / "char_freq.txt").write_text(
+        "\n".join(f"{ch}:{w}" for ch, w in sorted(char_freq.items(), key=lambda x: -x[1])),
+        encoding="utf-8",
+    )
+    print(f"Generated char_freq.txt: {len(char_freq)} chars")
 
     # 3. stroke_dict.txt
     map_ch = {"h": "1", "s": "2", "p": "3", "n": "4", "z": "5"}
@@ -289,10 +364,36 @@ def build_all(cache_dir: Path, top_words: int) -> None:
     )
     print(f"Generated stroke_dict.txt: {len(stroke_entries)} chars")
 
+    # 4. pinyin_tone.txt（多音字声调表：字:读音1,读音2，供展开面板可选注音）
+    tone_src = cache_dir / "pinyin_tone_src.txt"
+    if tone_src.exists():
+        tone_lines = []
+        for line in tone_src.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            code_part, rest = line.split(":", 1)
+            code_part = code_part.strip()
+            if not code_part.startswith("U+"):
+                continue
+            try:
+                ch = chr(int(code_part[2:], 16))
+            except ValueError:
+                continue
+            if ch not in unique_chars:
+                continue
+            readings = rest.split("#", 1)[0].strip()
+            if readings:
+                cleaned = ",".join(r.strip() for r in readings.split(",") if r.strip())
+                if cleaned:
+                    tone_lines.append(f"{ch}:{cleaned}")
+        (ASSETS_DIR / "pinyin_tone.txt").write_text("\n".join(tone_lines), encoding="utf-8")
+        print(f"Generated pinyin_tone.txt: {len(tone_lines)} chars")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync rime-ice & rime-stroke dictionaries")
-    parser.add_argument("--top", type=int, default=50000, help="Max number of hot words to keep (default: 50000)")
+    parser.add_argument("--top", type=int, default=150000, help="Global hot-word cap; hot keys keep per-key Top-20 (default: 150000)")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as tmp:

@@ -111,6 +111,9 @@ object TradConverter {
         .groupBy({ it.key[0] }, { it.key to it.value })
         .mapValues { (_, list) -> list.sortedByDescending { it.first.length } }
 
+    /** 供单元测试校验 SIMP / TRAD 并行对照表长度与对齐一致性。 */
+    internal fun tableLengths(): Pair<Int, Int> = SIMP.length to TRAD.length
+
     private val s2t: Map<Char, Char> = run {
         val len = minOf(SIMP.length, TRAD.length)
         val map = HashMap<Char, Char>(len * 2)

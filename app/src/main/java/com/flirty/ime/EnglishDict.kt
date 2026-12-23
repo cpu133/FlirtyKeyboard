@@ -12,7 +12,8 @@ object EnglishDict {
     private const val MAX_USER_WORDS = 300
     private val userWords = HashMap<String, Pair<String, Int>>() // lower -> (displayForm, freq)
 
-    private val words: List<String> = listOf(
+    @Volatile
+    private var words: List<String> = listOf(
         // 超高频基础词 & 代词/连词/介词
         "the", "you", "and", "that", "for", "with", "this", "have", "from", "they",
         "will", "would", "there", "their", "what", "about", "which", "when", "make", "like",
@@ -56,7 +57,23 @@ object EnglishDict {
         "Python", "Java", "Kotlin", "ChatGPT", "GPT", "LLM"
     ).distinct()
 
-    private val byFirstChar: Map<Char, List<String>> = words.groupBy { it[0].lowercaseChar() }
+    @Volatile
+    private var byFirstChar: Map<Char, List<String>> = words.groupBy { it[0].lowercaseChar() }
+
+    /** 加载 assets/en_dict.txt（一词一行、按词频排序），缺失时回落内置词表。 */
+    fun loadAssets(ctx: Context) {
+        try {
+            val loaded = ctx.applicationContext.assets.open("en_dict.txt")
+                .bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.map { it.trim() }.filter { it.length in 2..32 && it.all { c -> c.isLetter() } }.distinct().toList()
+                }
+            if (loaded.isNotEmpty()) {
+                words = loaded
+                byFirstChar = loaded.groupBy { it[0].lowercaseChar() }
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     /** 从 SharedPreferences 加载个人自学习英文词频。 */
     fun loadUserWords(ctx: Context) {

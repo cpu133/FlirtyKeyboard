@@ -1,6 +1,11 @@
 package com.flirty.ime
 
+import android.content.Context
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -178,7 +183,25 @@ internal fun KeyboardService.buildExpandedCandidatesPanel(panelHeight: Int): Vie
         }
         setOnClickListener { switchPanel(PanelMode.KEYBOARD) }
     }
+    val prefs = getSharedPreferences(AiClient.PREFS_NAME, Context.MODE_PRIVATE)
+    var showToneHints = prefs.getBoolean("show_tone_hints", false)
+    val toneBtn = Button(this).apply {
+        text = if (showToneHints) "注音:开" else "注音:关"
+        isAllCaps = false
+        textSize = 12.5f
+        setTextColor(if (showToneHints) palette.textGold else palette.textHint)
+        background = makeKeyBg(palette.funcBg, palette.funcPressed)
+        setPadding(dp(8), 0, dp(8), 0)
+        minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(-2, dp(34)).apply {
+            setMargins(0, 0, dp(4), 0)
+        }
+    }
     header.addView(backBtn)
+    if (!strokeMode && !isEnglishComposingMode()) {
+        header.addView(toneBtn)
+    }
     header.addView(backspaceButton().apply {
         layoutParams = LinearLayout.LayoutParams(dp(56), dp(34))
     })
@@ -224,11 +247,23 @@ internal fun KeyboardService.buildExpandedCandidatesPanel(panelHeight: Int): Vie
             else -> queryPinyinCandidates(composing.toString(), limit = 60)
         }
 
-        // 按字长自适应分列：1-2字每行5个，3字以上每行3个
+        // 按字长自适应分列：开启注音时 1-2 字改为每行 3 列 + 46dp 高度避免声调截断；默认 5 列
+        val toneActive = showToneHints && !strokeMode && !isEnglishComposingMode()
+        if (toneActive) {
+            ToneAnnotator.ensureLoaded(svc) {
+                mainHandler.post { if (panelMode == PanelMode.CANDIDATES) refreshExpandedCandidates?.invoke() }
+            }
+        }
+        val pyContext = if (!t9Mode && shuangpinScheme != ShuangpinScheme.NONE) {
+            engine.decodeShuangpin(shuangpinScheme, composing.toString())
+        } else {
+            composing.toString()
+        }
         val shortItems = items.filter { it.text.length <= 2 }
         val longItems = items.filter { it.text.length > 2 }
 
-        fun addGrid(list: List<Candidate>, cols: Int) {
+        fun addGrid(list: List<Candidate>, cols: Int, allowTone: Boolean) {
+            val cellHeight = if (allowTone && toneActive) dp(46) else dp(40)
             for (chunk in list.chunked(cols)) {
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -236,10 +271,20 @@ internal fun KeyboardService.buildExpandedCandidatesPanel(panelHeight: Int): Vie
                 }
                 for (cand in chunk) {
                     val displayText = if (isEnglishComposingMode()) cand.text else maybeTraditional(cand.text)
+                    val toneHint = if (allowTone && toneActive) ToneAnnotator.annotate(cand.text, pyContext) else null
+                    val cellText: CharSequence = if (toneHint != null) {
+                        SpannableString("$displayText\n$toneHint").apply {
+                            val start = displayText.length + 1
+                            setSpan(RelativeSizeSpan(0.62f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            setSpan(ForegroundColorSpan(palette.textHint), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                    } else {
+                        displayText
+                    }
                     val cell = Button(this).apply {
-                        text = displayText
+                        text = cellText
                         isAllCaps = false
-                        textSize = if (cols >= 5) 17f else 14.5f
+                        textSize = if (toneHint != null) 15.5f else if (cols >= 5) 17f else 14.5f
                         setTextColor(palette.textPrimary)
                         background = makeKeyBg(palette.keyBg, palette.keyPressed)
                         setPadding(dp(4), 0, dp(4), 0)
@@ -249,9 +294,9 @@ internal fun KeyboardService.buildExpandedCandidatesPanel(panelHeight: Int): Vie
                         minimumHeight = 0
                         gravity = Gravity.CENTER
                         includeFontPadding = false
-                        maxLines = 1
+                        maxLines = if (toneHint != null) 2 else 1
                         ellipsize = TextUtils.TruncateAt.END
-                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
                             setMargins(dp(2), dp(2), dp(2), dp(2))
                         }
                         setOnClickListener {
@@ -295,14 +340,23 @@ internal fun KeyboardService.buildExpandedCandidatesPanel(panelHeight: Int): Vie
                     row.addView(cell)
                 }
                 repeat(cols - chunk.size) {
-                    row.addView(View(this), LinearLayout.LayoutParams(0, dp(40), 1f))
+                    row.addView(View(this), LinearLayout.LayoutParams(0, cellHeight, 1f))
                 }
                 col.addView(row, LinearLayout.LayoutParams(-1, -2))
             }
         }
 
-        addGrid(longItems, 3)
-        addGrid(shortItems, 5)
+        addGrid(longItems, 3, allowTone = false)
+        addGrid(shortItems, if (toneActive) 3 else 5, allowTone = true)
+    }
+
+    toneBtn.setOnClickListener {
+        vibrate(toneBtn)
+        showToneHints = !showToneHints
+        prefs.edit().putBoolean("show_tone_hints", showToneHints).apply()
+        toneBtn.text = if (showToneHints) "注音:开" else "注音:关"
+        toneBtn.setTextColor(if (showToneHints) palette.textGold else palette.textHint)
+        populateCandidates()
     }
 
     refreshExpandedCandidates = { populateCandidates() }

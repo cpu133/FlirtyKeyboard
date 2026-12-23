@@ -17,6 +17,13 @@ class StrokeEngine(
     @Volatile
     private var entries: List<Pair<String, String>> = emptyList()
 
+    /** 首笔分桶索引（1..5），非通配符开头时只扫约 1/5 词条。 */
+    @Volatile
+    private var entriesByFirstStroke: Map<Char, List<Pair<String, String>>> = emptyMap()
+
+    @Volatile
+    private var twoCharByFirst: Map<Char, List<String>> = emptyMap()
+
     val idleSuggestions: List<String> = listOf(
         "我", "你", "在", "这", "不", "是", "一", "的", "了", "好", "有", "个"
     )
@@ -25,15 +32,35 @@ class StrokeEngine(
         Thread({
             try {
                 val list = ArrayList<Pair<String, String>>(4000)
+                val buckets = HashMap<Char, ArrayList<Pair<String, String>>>(5)
                 appContext.assets.open("stroke_dict.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
                     for (line in lines) {
                         val sep = line.indexOf(':')
                         if (sep == 1 && sep < line.length - 1) {
-                            list.add(line.substring(0, 1) to line.substring(sep + 1))
+                            val ch = line.substring(0, 1)
+                            val code = line.substring(sep + 1)
+                            val pair = ch to code
+                            list.add(pair)
+                            buckets.getOrPut(code[0]) { ArrayList() }.add(pair)
                         }
                     }
                 }
                 entries = list
+                entriesByFirstStroke = buckets
+                // 紧凑两字词索引（离线从词库派生，避免冷启动重复全量解析 4MB words.txt）
+                try {
+                    val byFirst = HashMap<Char, List<String>>(4096)
+                    appContext.assets.open("stroke_words.txt").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        for (line in lines) {
+                            val sep = line.indexOf(':')
+                            if (sep == 1 && sep < line.length - 1) {
+                                byFirst[line[0]] = line.substring(sep + 1).split(',')
+                            }
+                        }
+                    }
+                    twoCharByFirst = byFirst
+                } catch (_: Throwable) {
+                }
                 onLoaded?.invoke()
             } catch (_: Throwable) {
             }
@@ -66,10 +93,11 @@ class StrokeEngine(
         return true
     }
 
-    /** 按字频返回匹配候选：精确笔画长度优先，其次前缀匹配。 */
+    /** 按字频返回匹配候选：精确笔画长度优先，其次前缀匹配（首笔非通配符时走分桶索引）。 */
     fun candidates(pattern: String, limit: Int = 24): List<String> {
         if (pattern.isEmpty()) return idleSuggestions.take(limit)
-        val data = entries
+        val first = pattern[0]
+        val data = if (first != '*') entriesByFirstStroke[first].orEmpty() else entries
         if (data.isEmpty()) return emptyList()
 
         val exact = ArrayList<String>(limit)
@@ -85,6 +113,19 @@ class StrokeEngine(
             }
             if (exact.size >= limit) break
         }
-        return (exact + prefix).take(limit)
+        val out = ArrayList<String>(limit)
+        out.addAll(exact)
+        out.addAll(prefix)
+        // 精确单字命中时，补上以该字开头的两字词（两字词索引）
+        if (out.size < limit) {
+            for (ch in exact) {
+                for (w in twoCharByFirst[ch.first()].orEmpty()) {
+                    if (out.size >= limit) break
+                    if (w !in out) out.add(w)
+                }
+                if (out.size >= limit) break
+            }
+        }
+        return out.take(limit)
     }
 }
