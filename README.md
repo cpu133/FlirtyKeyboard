@@ -1,4 +1,4 @@
-# FlirtyKeyboard（慧聊输入法）
+# FlirtyKeyboard（慧撩输入法）
 
 [![GitHub Downloads](https://img.shields.io/github/downloads/cpu133/FlirtyKeyboard/total?label=Total%20Downloads&color=ff6b9a)](https://github.com/cpu133/FlirtyKeyboard/releases)
 [![Latest Release](https://img.shields.io/github/v/release/cpu133/FlirtyKeyboard?label=Latest&color=2563eb)](https://github.com/cpu133/FlirtyKeyboard/releases/latest)
@@ -20,7 +20,7 @@
 <summary>⚙️ 展开查看完整设置页（AI 接口 / 模型拉取 / 人设 / 模糊拼音 / 快捷短语 / 备份）</summary>
 
 <p align="center">
-  <img src="docs/screenshots/settings.png" width="320" alt="慧聊输入法设置页" />
+  <img src="docs/screenshots/settings.png" width="320" alt="慧撩输入法设置页" />
 </p>
 
 </details>
@@ -60,7 +60,7 @@
 ## 安装
 
 1. 下载 GitHub Releases 中的 `FlirtyKeyboard-版本号.apk` 安装
-2. 打开桌面「慧聊输入法」图标（或系统设置 → 输入法）启用并切换为「慧聊输入法」
+2. 打开桌面「慧撩输入法」图标（或系统设置 → 输入法）启用并切换为「慧撩输入法」
 
 ## AI 配置
 

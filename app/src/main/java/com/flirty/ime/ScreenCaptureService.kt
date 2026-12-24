@@ -107,7 +107,7 @@ class ScreenCaptureService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }.apply {
-            setContentTitle("慧聊输入法正在截屏识图…")
+            setContentTitle("慧撩输入法正在截屏识图…")
             setContentText("截屏完成后会自动关闭")
             setSmallIcon(R.drawable.ic_launcher)
             setOngoing(true)

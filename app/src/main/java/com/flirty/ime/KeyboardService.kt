@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import kotlin.math.abs
 
-/** 慧聊输入法：拼音键盘 + 聊骚模式。 */
+/** 慧撩输入法：拼音键盘 + 聊骚模式。 */
 internal enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES, EDIT, VOICE }
 internal enum class FlirtTab { REPLY, WRITE, PHRASES }
 
