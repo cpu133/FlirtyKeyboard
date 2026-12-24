@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面图标：键盘主体 + AI 星芒（替换旧粉红爱心，走正经工具风） -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp" android:height="48dp"
     android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#FF6B9A"
-        android:pathData="M24,42 C10,32 4,24 4,16 C4,9 9,4 15,4 C19,4 22,6 24,9 C26,6 29,4 33,4 C39,4 44,9 44,16 C44,24 38,32 24,42 Z"/>
+    <!-- 键盘主体 -->
+    <path android:fillColor="#5B7CFA"
+        android:pathData="M10,14 H38 A4,4 0 0 1 42,18 V34 A4,4 0 0 1 38,38 H10 A4,4 0 0 1 6,34 V18 A4,4 0 0 1 10,14 Z"/>
+    <!-- 键帽两排 + 空格 -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M11,19 h4 v4 h-4 Z M19,19 h4 v4 h-4 Z M27,19 h4 v4 h-4 Z M35,19 h3 v4 h-3 Z M11,26 h4 v4 h-4 Z M19,26 h4 v4 h-4 Z M27,26 h4 v4 h-4 Z M15,32 h18 v3 h-18 Z"/>
+    <!-- AI 星芒 -->
+    <path android:fillColor="#FFD166"
+        android:pathData="M38,3 L40,9 L46,11 L40,13 L38,19 L36,13 L30,11 L36,9 Z"/>
 </vector>

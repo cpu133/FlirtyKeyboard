@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import kotlin.math.abs
 
-/** 撩撩输入法：拼音键盘 + 聊骚模式。 */
+/** 慧聊输入法：拼音键盘 + 聊骚模式。 */
 internal enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES, EDIT, VOICE }
 internal enum class FlirtTab { REPLY, WRITE, PHRASES }
 
@@ -571,7 +571,7 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val flirtBtn = topBarButton("撩", w = 38, textSp = 15f, textColor = palette.textPink) {
+        val flirtBtn = topBarButton("🤖AI", w = 42, textSp = 13f, textColor = palette.textPink) {
             switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
         }
         flirtTopBtn = flirtBtn
@@ -1688,13 +1688,13 @@ class KeyboardService : InputMethodService() {
     internal fun updateTopBarButtons() {
         val showToolIcons = !hasComposing()
         flirtTopBtn?.apply {
-            // 打字选词态隐藏「撩」，让候选栏从最左侧贴边展示；空闲态或「撩」面板打开时展示
+            // 打字选词态隐藏 AI 按钮，让候选栏从最左侧贴边展示；空闲态或 AI 面板打开时展示
             visibility = if (showToolIcons || panelMode == PanelMode.FLIRT) View.VISIBLE else View.GONE
             text = when {
                 panelMode == PanelMode.FLIRT -> "✕"
                 ScreenReplyBus.busy -> "⏳"
-                ScreenReplyBus.unread && ScreenReplyBus.latestReplies.isNotEmpty() -> "撩·${ScreenReplyBus.latestReplies.size}"
-                else -> "撩"
+                ScreenReplyBus.unread && ScreenReplyBus.latestReplies.isNotEmpty() -> "AI·${ScreenReplyBus.latestReplies.size}"
+                else -> "🤖AI"
             }
             setTextColor(if (ScreenReplyBus.unread && panelMode != PanelMode.FLIRT) palette.textGold else palette.textPink)
             background = if (panelMode == PanelMode.FLIRT) {
@@ -2760,7 +2760,7 @@ class KeyboardService : InputMethodService() {
 
     private fun onKey(label: String) {
         when (label) {
-            "撩" -> {
+            "AI" -> {
                 switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
             }
             "空格" -> {
