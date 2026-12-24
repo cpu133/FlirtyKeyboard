@@ -2386,7 +2386,7 @@ class KeyboardService : InputMethodService() {
                                     ShiftState.ONCE
                                 }
                                 ShiftState.ONCE -> {
-                                    if (now - lastShiftTapTime <= 350L) {
+                                    if (now - lastShiftTapTime <= 600L) {
                                         ShiftState.LOCKED
                                     } else {
                                         ShiftState.OFF
@@ -2577,10 +2577,10 @@ class KeyboardService : InputMethodService() {
 
         val lb = keyButton(
             label = "中/EN",
-            w = 34,
+            w = 38,
             isFunc = true,
             active = englishMode,
-            textSp = 14f,
+            textSp = 12f,
             textColor = palette.textPrimary
         ).apply {
             text = modeLabelSpan()
@@ -2644,7 +2644,7 @@ class KeyboardService : InputMethodService() {
                 val now = System.currentTimeMillis()
                 shiftState = when (shiftState) {
                     ShiftState.OFF -> { lastShiftTapTime = now; ShiftState.ONCE }
-                    ShiftState.ONCE -> if (now - lastShiftTapTime <= 350L) ShiftState.LOCKED else ShiftState.OFF
+                    ShiftState.ONCE -> if (now - lastShiftTapTime <= 600L) ShiftState.LOCKED else ShiftState.OFF
                     ShiftState.LOCKED -> ShiftState.OFF
                 }
                 buildKeyboard()
