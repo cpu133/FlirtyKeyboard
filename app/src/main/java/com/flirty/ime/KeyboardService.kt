@@ -924,18 +924,20 @@ class KeyboardService : InputMethodService() {
         ""
     }
 
-    /** 中/EN 模式按钮文字：当前模式半边黑色加粗强调，另一半浅灰（"中"=0，"EN"=2..5）。 */
+    /** 中/EN 模式按钮文字：当前模式半边黑色（深色主题白色）加粗强调，另一半与斜杠浅灰（"中"=0..1，"/"=1..2，"EN"=2..4）。 */
     internal fun modeLabelSpan(): CharSequence {
-        val sp = SpannableString("中/EN")
-        val black = 0xFF111111.toInt()
+        val text = "中/EN"
+        val sp = SpannableString(text)
+        val activeColor = if (palette.isDark) 0xFFFFFFFF.toInt() else 0xFF111111.toInt()
+        val flags = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         if (englishMode) {
-            sp.setSpan(ForegroundColorSpan(palette.textHint), 0, 2, 0)
-            sp.setSpan(StyleSpan(android.graphics.Typeface.BOLD), 2, 5, 0)
-            sp.setSpan(ForegroundColorSpan(black), 2, 5, 0)
+            sp.setSpan(ForegroundColorSpan(palette.textHint), 0, 2, flags)
+            sp.setSpan(StyleSpan(android.graphics.Typeface.BOLD), 2, text.length, flags)
+            sp.setSpan(ForegroundColorSpan(activeColor), 2, text.length, flags)
         } else {
-            sp.setSpan(StyleSpan(android.graphics.Typeface.BOLD), 0, 1, 0)
-            sp.setSpan(ForegroundColorSpan(black), 0, 1, 0)
-            sp.setSpan(ForegroundColorSpan(palette.textHint), 2, 5, 0)
+            sp.setSpan(StyleSpan(android.graphics.Typeface.BOLD), 0, 1, flags)
+            sp.setSpan(ForegroundColorSpan(activeColor), 0, 1, flags)
+            sp.setSpan(ForegroundColorSpan(palette.textHint), 1, text.length, flags)
         }
         return sp
     }
