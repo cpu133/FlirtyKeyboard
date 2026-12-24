@@ -32,8 +32,9 @@ internal fun KeyboardService.updateCandidates() {
         } else {
             selectedPrefix.toString() + composing.toString()
         }
-        pinyinRow.layoutParams.height = dp(if (pinyinEditing) 32 else 22)
+        pinyinRow.layoutParams.height = dp(if (pinyinEditing) 34 else 24)
         pinyinDivider.setBackgroundColor(palette.funcBg)
+        pinyinHideBtn.setTextColor(palette.textHint)
         if (pinyinEditing) {
             val rel = composingCursorOffset().coerceIn(0, pyDisp.length)
             pinyinLine.text = pyDisp.substring(0, rel) + "｜" + pyDisp.substring(rel)
@@ -44,7 +45,8 @@ internal fun KeyboardService.updateCandidates() {
             pinyinLine.textSize = 12f
             pinyinLine.setTextColor(palette.textHint)
         }
-        val showSep = !t9Mode && !englishMode && composing.length >= 2 && !composing.endsWith('\'')
+        // 分词符 ' 仅在进入拼音编辑态且 26 键拼音长度 >= 2 时露出，平时隐藏不打扰
+        val showSep = pinyinEditing && !t9Mode && !englishMode && composing.length >= 2 && !composing.endsWith('\'')
         pinyinSepBtn.visibility = if (showSep) View.VISIBLE else View.GONE
         pinyinSepBtn.setTextColor(palette.textGold)
     } else {

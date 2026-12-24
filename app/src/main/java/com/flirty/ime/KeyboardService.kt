@@ -54,10 +54,11 @@ class KeyboardService : InputMethodService() {
     private lateinit var rootView: LinearLayout
     internal lateinit var candidateBar: LinearLayout
     internal lateinit var candidateScroll: HorizontalScrollView
-    /** 组合拼音行容器（左对齐拼音 + 右侧分词符 '）：平时小字预览，点按切换大字编辑态。 */
+    /** 组合拼音行容器（左对齐拼音 + 编辑态分词符 ' + 右侧收起键盘 ⌨）：点按/拖动拼音直接定位光标。 */
     internal lateinit var pinyinRow: LinearLayout
     internal lateinit var pinyinLine: TextView
     internal lateinit var pinyinSepBtn: Button
+    internal lateinit var pinyinHideBtn: Button
     internal lateinit var pinyinDivider: View
     internal var pinyinEditing = false
     internal lateinit var keysArea: LinearLayout
@@ -653,7 +654,7 @@ class KeyboardService : InputMethodService() {
         hideTopBtn = hideBtn
         topRow.addView(hideBtn)
 
-        // 拼音组合行（候选栏上方）：左对齐紧凑预览 + 右侧分词符 '（仅打字态显示）
+        // 拼音组合行（候选栏上方）：点按/拖动任意字母直接定位光标｜；编辑态露出分词符 '；最右放 ⌨ 收起键盘
         pinyinLine = TextView(this).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             includeFontPadding = false
@@ -661,10 +662,33 @@ class KeyboardService : InputMethodService() {
             setTextColor(palette.textHint)
             setPadding(dp(10), 0, dp(6), 0)
             background = makeKeyBg(0x00000000, palette.funcPressed)
-            setOnClickListener {
-                vibrate(this)
-                pinyinEditing = !pinyinEditing
-                updateCandidates()
+            setOnTouchListener { v, ev ->
+                val tv = v as TextView
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        val total = composingTotal()
+                        if (total <= 0) return@setOnTouchListener false
+                        val lay = tv.layout
+                        val targetRel = if (lay != null) {
+                            val xInText = (ev.x - tv.totalPaddingLeft).coerceAtLeast(0f)
+                            val rawOff = lay.getOffsetForHorizontal(0, xInText)
+                            val pipeIdx = tv.text.indexOf('｜')
+                            val logical = if (pipeIdx >= 0 && rawOff > pipeIdx) rawOff - 1 else rawOff
+                            ComposingCursor.clamp(logical, total)
+                        } else {
+                            total
+                        }
+                        val needRefresh = !pinyinEditing || targetRel != composingCursorOffset()
+                        if (ev.actionMasked == MotionEvent.ACTION_DOWN) vibrate(tv)
+                        pinyinEditing = true
+                        if (needRefresh) {
+                            placeComposingCursor(targetRel)
+                            updateCandidates()
+                        }
+                        true
+                    }
+                    else -> false
+                }
             }
         }
         pinyinSepBtn = Button(this).apply {
@@ -680,11 +704,39 @@ class KeyboardService : InputMethodService() {
             visibility = View.GONE
             setOnClickListener {
                 vibrate(this)
-                composing.append('\'')
-                sessionPinyin.append('\'')
-                syncComposingToEditor()
-                rememberComposingCursor(composingTotal())
+                val total = composingTotal()
+                val insertRel = ComposingCursor.insertPosition(composingCursorOffset(), selectedPrefix.length, total)
+                if (insertRel < total) {
+                    val compIdx = insertRel - selectedPrefix.length
+                    composing.insert(compIdx, '\'')
+                    if (selectedPrefix.isEmpty() && !sessionDirty && compIdx <= sessionPinyin.length) {
+                        sessionPinyin.insert(compIdx, '\'')
+                    } else {
+                        sessionDirty = true
+                    }
+                    syncComposingAndPlaceCursor(insertRel + 1)
+                } else {
+                    composing.append('\'')
+                    if (!sessionDirty) sessionPinyin.append('\'')
+                    syncComposingToEditor()
+                    rememberComposingCursor(composingTotal())
+                }
                 updateCandidates()
+            }
+        }
+        pinyinHideBtn = Button(this).apply {
+            text = "⌨"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(palette.textHint)
+            background = makeKeyBg(0x00000000, palette.funcPressed)
+            setPadding(dp(8), 0, dp(8), 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setOnClickListener {
+                vibrate(this)
+                requestHideSelf(0)
             }
         }
         pinyinRow = LinearLayout(this).apply {
@@ -693,12 +745,13 @@ class KeyboardService : InputMethodService() {
             visibility = View.GONE
             addView(pinyinLine, LinearLayout.LayoutParams(0, -1, 1f))
             addView(pinyinSepBtn, LinearLayout.LayoutParams(-2, -1))
+            addView(pinyinHideBtn, LinearLayout.LayoutParams(dp(36), -1))
         }
         pinyinDivider = View(this).apply {
             setBackgroundColor(palette.funcBg)
             visibility = View.GONE
         }
-        rootView.addView(pinyinRow, LinearLayout.LayoutParams(-1, dp(22)))
+        rootView.addView(pinyinRow, LinearLayout.LayoutParams(-1, dp(24)))
         rootView.addView(pinyinDivider, LinearLayout.LayoutParams(-1, 1))
         rootView.addView(topRow, LinearLayout.LayoutParams(-1, dp(38)))
 

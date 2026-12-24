@@ -11,8 +11,8 @@ android {
         applicationId "com.flirty.ime"
         minSdk 24
         targetSdk 34
-        versionCode 43
-        versionName "4.75"
+        versionCode 44
+        versionName "4.76"
     }
 
     buildFeatures {
