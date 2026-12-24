@@ -540,7 +540,7 @@ class KeyboardService : InputMethodService() {
         gravity = Gravity.CENTER
         includeFontPadding = false
         layoutParams = LinearLayout.LayoutParams(dp(w), dp(34)).apply {
-            setMargins(dp(2), 0, dp(2), 0)
+            setMargins(dp(3), dp(2), dp(3), dp(2))
         }
         setOnClickListener {
             vibrate(this)
@@ -1878,14 +1878,14 @@ class KeyboardService : InputMethodService() {
     @SuppressLint("ClickableViewAccessibility")
     private fun spaceKeyView(): View {
         val btn = TextView(this).apply {
-            text = "空格"
+            text = "🎤 空格"
             textSize = 14f
             setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
             background = makeKeyBg(palette.keyBg, palette.keyPressed)
             layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
+                setMargins(dp(3), dp(3), dp(3), dp(3))
             }
         }
 
@@ -1953,7 +1953,7 @@ class KeyboardService : InputMethodService() {
                     v.isPressed = false
                     cancelSpaceVoice()
                     if (draggingCursor) {
-                        btn.text = "空格"
+                        btn.text = "🎤 空格"
                         draggingCursor = false
                     } else if (!voiceTriggered) {
                         onKey("空格")
@@ -2596,7 +2596,8 @@ class KeyboardService : InputMethodService() {
         }
         bottom.addView(lb)
 
-        val enterBtn = keyButton("⏎", w = 48, isFunc = true, textSp = 17f).apply {
+        val enterBtn = keyButton("⏎", w = 58, isFunc = true, textSp = 18f, textColor = palette.textGold).apply {
+            background = makeKeyBg(palette.activeBg, palette.activePressed)
             setOnClickListener { handleEnter() }
         }
         bottom.addView(enterBtn)
@@ -2719,7 +2720,8 @@ class KeyboardService : InputMethodService() {
                 if (englishMode) maybeAutoCapEnglish()
             }
         })
-        bottomRight.addView(keyButton("⏎", w = 40, isFunc = true, textSp = 15f).apply {
+        bottomRight.addView(keyButton("⏎", w = 48, isFunc = true, textSp = 16f, textColor = palette.textGold).apply {
+            background = makeKeyBg(palette.activeBg, palette.activePressed)
             setOnClickListener { handleEnter() }
         })
         val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
