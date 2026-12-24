@@ -2,6 +2,7 @@ package com.flirty.ime
 
 import android.content.Context
 import android.view.Gravity
+import android.view.View
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -18,6 +19,32 @@ import android.widget.Toast
 internal fun KeyboardService.updateCandidates() {
     if (!isCandidateBarReady()) return
     updateTopBarButtons()
+    // 拼音组合行（候选栏上方独立行）：平时小字预览，点按切换大字编辑态并显示光标｜；
+    // 候选栏因此不再放原文预览按钮，横向空间让给汉字候选
+    val showPinyin = hasComposing() && !strokeMode && !isEnglishComposingMode()
+    pinyinLine.visibility = if (showPinyin) View.VISIBLE else View.GONE
+    if (showPinyin) {
+        val pyDisp = if (t9Mode && !englishMode && t9LockedSyl.isNotEmpty()) {
+            selectedPrefix.toString() + t9LockedSyl + composing.toString().drop(t9LockedSyl.length.coerceAtMost(composing.length))
+        } else if (!t9Mode && !englishMode && shuangpinScheme != ShuangpinScheme.NONE && composing.isNotEmpty()) {
+            selectedPrefix.toString() + engine.decodeShuangpin(shuangpinScheme, composing.toString())
+        } else {
+            selectedPrefix.toString() + composing.toString()
+        }
+        pinyinLine.layoutParams.height = dp(if (pinyinEditing) 34 else 24)
+        if (pinyinEditing) {
+            val rel = composingCursorOffset().coerceIn(0, pyDisp.length)
+            pinyinLine.text = pyDisp.substring(0, rel) + "｜" + pyDisp.substring(rel)
+            pinyinLine.textSize = 19f
+            pinyinLine.setTextColor(palette.textAccent)
+        } else {
+            pinyinLine.text = pyDisp
+            pinyinLine.textSize = 12f
+            pinyinLine.setTextColor(palette.textHint)
+        }
+    } else {
+        pinyinEditing = false
+    }
     // 回收普通候选按钮到复用池（不回收特殊按钮如 FLIRT 面板的退格键），避免每键 new Button
     while (candidateBar.childCount > 0) {
         val v = candidateBar.getChildAt(0)
@@ -276,20 +303,6 @@ internal fun KeyboardService.updateCandidates() {
         return
     }
 
-    val rawDisplay = if (t9Mode && !englishMode && t9LockedSyl.isNotEmpty()) {
-        selectedPrefix.toString() + t9LockedSyl + composing.toString().drop(t9LockedSyl.length.coerceAtMost(composing.length))
-    } else if (!t9Mode && !englishMode && shuangpinScheme != ShuangpinScheme.NONE && composing.isNotEmpty()) {
-        selectedPrefix.toString() + engine.decodeShuangpin(shuangpinScheme, composing.toString())
-    } else {
-        selectedPrefix.toString() + composing.toString()
-    }
-    // 紧凑组合原文预览（减少占位，确保首屏立即展示多个中文候选；编辑拼音可通过点按/空格滑移/展开面板◀▶）
-    candidateBar.addView(
-        candButton(rawDisplay, textColor = palette.textAccent, padDp = 6) {
-            // 上屏与预览一致的串（双拼模式为解码后全拼，而非原始双拼键）
-            commitTextAndClear(rawDisplay, trackPrediction = false)
-        }.apply { textSize = 13.5f }
-    )
     // 26 键中文组合态快捷分词符 '（如 xi'an -> 西安）
     if (!t9Mode && !englishMode && composing.isNotEmpty() && !composing.endsWith('\'')) {
         candidateBar.addView(

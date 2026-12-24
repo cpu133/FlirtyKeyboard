@@ -54,6 +54,9 @@ class KeyboardService : InputMethodService() {
     private lateinit var rootView: LinearLayout
     internal lateinit var candidateBar: LinearLayout
     internal lateinit var candidateScroll: HorizontalScrollView
+    /** 组合拼音行：平时小字预览，点按切换大字编辑态（参考主流 IME 布局）。 */
+    internal lateinit var pinyinLine: TextView
+    internal var pinyinEditing = false
     internal lateinit var keysArea: LinearLayout
     internal fun isCandidateBarReady(): Boolean = ::candidateBar.isInitialized
     internal fun isKeysAreaReady(): Boolean = ::keysArea.isInitialized
@@ -619,6 +622,22 @@ class KeyboardService : InputMethodService() {
         }
         hideTopBtn = hideBtn
         topRow.addView(hideBtn)
+
+        // 拼音组合行（候选栏上方）：小字预览 / 点按大字编辑
+        pinyinLine = TextView(this).apply {
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            textSize = 12f
+            setTextColor(palette.textHint)
+            background = makeKeyBg(palette.rootBg, palette.funcPressed)
+            setOnClickListener {
+                vibrate(this)
+                pinyinEditing = !pinyinEditing
+                updateCandidates()
+            }
+            visibility = View.GONE
+        }
+        rootView.addView(pinyinLine, LinearLayout.LayoutParams(-1, dp(26)))
         rootView.addView(topRow, LinearLayout.LayoutParams(-1, dp(38)))
 
         // 键盘区
@@ -974,7 +993,7 @@ class KeyboardService : InputMethodService() {
      * 优先用内部记录（插入/退格/方向键后立即更新，不等编辑器异步回报），
      * 其次用 onUpdateSelection 的候选区上报，最后退回末尾。
      */
-    private fun composingCursorOffset(): Int {
+    internal fun composingCursorOffset(): Int {
         val total = composingTotal()
         if (total == 0) return 0
         if (composingCursorRel in 0..total) return composingCursorRel
