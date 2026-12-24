@@ -633,7 +633,7 @@ class KeyboardService : InputMethodService() {
         topRow.addView(expandBtn)
 
         val hideBtn = Button(this).apply {
-            text = "▼"
+            text = "⌨"
             isAllCaps = false
             textSize = 14f
             setTextColor(palette.textHint)
