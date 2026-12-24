@@ -172,8 +172,8 @@ internal fun KeyboardService.updateCandidates() {
 
         // 联想态：只显示联想词，末尾 ✕ 关闭联想
         if (lastCommitted.isNotEmpty()) {
-            val predWords = if (englishMode) EnglishDict.nextWordPredictions(lastCommitted)
-                else engine.nextWordPredictions(lastCommitted, prevWord = prevCommitted)
+            val predWords = if (englishMode) EnglishDict.nextWordPredictions(lastCommitted, limit = 4)
+                else engine.nextWordPredictions(lastCommitted, prevWord = prevCommitted, limit = 5)
             for (p in predWords) {
                 val displayP = if (englishMode) p else maybeTraditional(p)
                 candidateBar.addView(

@@ -1716,7 +1716,8 @@ class KeyboardService : InputMethodService() {
     }
 
     internal fun updateTopBarButtons() {
-        val showToolIcons = !hasComposing()
+        // 组合态与联想态都隐藏顶栏图标，候选栏整行让给候选词
+        val showToolIcons = !hasComposing() && lastCommitted.isEmpty()
         flirtTopBtn?.apply {
             // 打字选词态隐藏 AI 按钮，让候选栏从最左侧贴边展示；空闲态或 AI 面板打开时展示
             visibility = if (showToolIcons || panelMode == PanelMode.FLIRT) View.VISIBLE else View.GONE
@@ -1877,8 +1878,8 @@ class KeyboardService : InputMethodService() {
     @SuppressLint("ClickableViewAccessibility")
     private fun spaceKeyView(): View {
         val btn = TextView(this).apply {
-            text = "🎤"
-            textSize = 16f
+            text = "🎤空格"
+            textSize = 13f
             setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -1952,7 +1953,7 @@ class KeyboardService : InputMethodService() {
                     v.isPressed = false
                     cancelSpaceVoice()
                     if (draggingCursor) {
-                        btn.text = "🎤"
+                        btn.text = "🎤空格"
                         draggingCursor = false
                     } else if (!voiceTriggered) {
                         onKey("空格")
