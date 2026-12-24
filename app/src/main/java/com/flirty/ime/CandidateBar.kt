@@ -170,26 +170,31 @@ internal fun KeyboardService.updateCandidates() {
             )
         }
 
-        // 联想词放最前（窄屏不被开关挤出屏），开关随后
-        val idleWords = when {
-            englishMode && lastCommitted.isNotEmpty() -> EnglishDict.nextWordPredictions(lastCommitted)
-            lastCommitted.isNotEmpty() -> engine.nextWordPredictions(lastCommitted, prevWord = prevCommitted)
-            strokeMode -> strokeEngine.idleSuggestions
-            englishMode -> listOf("I", "you", "the", "OK", "thanks", "yes", "no", "good")
-            else -> listOf("我", "你", "好", "在", "是", "的", "不", "了", "哈哈", "好的", "嗯", "谢谢")
-        }
-        for (p in idleWords) {
-            val displayP = if (englishMode) p else maybeTraditional(p)
-            candidateBar.addView(
-                candButton(displayP, textColor = palette.textPrimary) {
-                    if (englishMode) {
-                        commitTextAndClear("$displayP ", trackPrediction = true, predictionKey = p)
-                    } else {
-                        if (lastCommitted.isNotEmpty()) engine.recordSelection("", p, lastCommitted, prevCommitted)
-                        commitTextAndClear(displayP, trackPrediction = true, predictionKey = p)
+        // 联想态：只显示联想词，末尾 ✕ 关闭联想
+        if (lastCommitted.isNotEmpty()) {
+            val predWords = if (englishMode) EnglishDict.nextWordPredictions(lastCommitted)
+                else engine.nextWordPredictions(lastCommitted, prevWord = prevCommitted)
+            for (p in predWords) {
+                val displayP = if (englishMode) p else maybeTraditional(p)
+                candidateBar.addView(
+                    candButton(displayP, textColor = palette.textPrimary) {
+                        if (englishMode) {
+                            commitTextAndClear("$displayP ", trackPrediction = true, predictionKey = p)
+                        } else {
+                            engine.recordSelection("", p, lastCommitted, prevCommitted)
+                            commitTextAndClear(displayP, trackPrediction = true, predictionKey = p)
+                        }
                     }
-                }
+                )
+            }
+            candidateBar.addView(
+                candButton("✕", textColor = palette.textHint) {
+                    lastCommitted = ""
+                    updateCandidates()
+                }.apply { textSize = 13f }
             )
+            candidateScroll.post { candidateScroll.scrollTo(0, 0) }
+            return
         }
 
         // 键盘空闲态：提供布局切换（26键 / 9键 / 笔画）+ 编辑 + 单手 + 模糊音 + 联想/常用字
@@ -290,6 +295,23 @@ internal fun KeyboardService.updateCandidates() {
             }.apply { textSize = 12f }
         )
 
+        val idleWords = when {
+            strokeMode -> strokeEngine.idleSuggestions
+            englishMode -> listOf("I", "you", "the", "OK", "thanks", "yes", "no", "good")
+            else -> listOf("我", "你", "好", "在", "是", "的", "不", "了", "哈哈", "好的", "嗯", "谢谢")
+        }
+        for (p in idleWords) {
+            val displayP = if (englishMode) p else maybeTraditional(p)
+            candidateBar.addView(
+                candButton(displayP, textColor = palette.textPrimary) {
+                    if (englishMode) {
+                        commitTextAndClear("$displayP ", trackPrediction = true, predictionKey = p)
+                    } else {
+                        commitTextAndClear(displayP, trackPrediction = true, predictionKey = p)
+                    }
+                }
+            )
+        }
         candidateScroll.post { candidateScroll.scrollTo(0, 0) }
         return
     }

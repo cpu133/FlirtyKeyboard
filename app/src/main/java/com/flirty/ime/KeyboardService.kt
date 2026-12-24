@@ -610,7 +610,6 @@ class KeyboardService : InputMethodService() {
             }
         }
         voiceTopBtn = voiceBtn
-        topRow.addView(voiceBtn)
 
         val csParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         topRow.addView(candidateScroll, csParams)
@@ -1878,8 +1877,8 @@ class KeyboardService : InputMethodService() {
     @SuppressLint("ClickableViewAccessibility")
     private fun spaceKeyView(): View {
         val btn = TextView(this).apply {
-            text = "🎤 空格"
-            textSize = 14f
+            text = "🎤"
+            textSize = 16f
             setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -1953,7 +1952,7 @@ class KeyboardService : InputMethodService() {
                     v.isPressed = false
                     cancelSpaceVoice()
                     if (draggingCursor) {
-                        btn.text = "🎤 空格"
+                        btn.text = "🎤"
                         draggingCursor = false
                     } else if (!voiceTriggered) {
                         onKey("空格")
@@ -2577,7 +2576,7 @@ class KeyboardService : InputMethodService() {
 
         val lb = keyButton(
             label = "中/EN",
-            w = 42,
+            w = 34,
             isFunc = true,
             active = englishMode,
             textSp = 14f,
@@ -2596,7 +2595,7 @@ class KeyboardService : InputMethodService() {
         }
         bottom.addView(lb)
 
-        val enterBtn = keyButton("⏎", w = 58, isFunc = true, textSp = 18f, textColor = palette.textGold).apply {
+        val enterBtn = keyButton("⏎", w = 44, isFunc = true, textSp = 18f, textColor = palette.textGold).apply {
             background = makeKeyBg(palette.activeBg, palette.activePressed)
             setOnClickListener { handleEnter() }
         }
@@ -2720,7 +2719,7 @@ class KeyboardService : InputMethodService() {
                 if (englishMode) maybeAutoCapEnglish()
             }
         })
-        bottomRight.addView(keyButton("⏎", w = 48, isFunc = true, textSp = 16f, textColor = palette.textGold).apply {
+        bottomRight.addView(keyButton("⏎", w = 40, isFunc = true, textSp = 16f, textColor = palette.textGold).apply {
             background = makeKeyBg(palette.activeBg, palette.activePressed)
             setOnClickListener { handleEnter() }
         })
