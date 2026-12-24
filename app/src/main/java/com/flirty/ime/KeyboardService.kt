@@ -1059,8 +1059,8 @@ class KeyboardService : InputMethodService() {
             placeComposingCursor(newRel)
             return true
         }
-        // 编辑器尚未回报候选区：先记住目标相对位置，再用方向键让编辑器移动
-        composingCursorRel = newRel
+        // 编辑器尚未回报候选区：只发方向键让编辑器移动，相对偏移等 onUpdateSelection 回报后再记，
+        // 避免预记的 rel 与编辑器真实光标位置错位
         sendKeyDownUp(if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
         return true
     }
@@ -3113,6 +3113,11 @@ class KeyboardService : InputMethodService() {
             newSelStart == newSelEnd && newSelStart in candidatesStart..candidatesEnd
         ) {
             composingCursorRel = newSelStart - candidatesStart
+        } else if (
+            ComposingCursor.shouldForget(composingCursorRel, total, candidatesStart, candidatesEnd, newSelStart, newSelEnd)
+        ) {
+            // 光标移出组合区或候选区跨度已变：清掉旧偏移，避免下次退格/插入删错位置
+            clearComposingCursor()
         }
     }
 

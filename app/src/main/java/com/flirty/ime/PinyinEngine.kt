@@ -432,8 +432,9 @@ class PinyinEngine(
                 words = m
                 bumpVersion()
                 onWordsLoaded?.invoke()
-            } catch (_: Throwable) {
-                // 词库加载失败时仍可使用单字表
+            } catch (t: Throwable) {
+                // 词库加载失败时仍可使用单字表；记录异常便于定位（words 为空时候选栏将无中文候选）
+                android.util.Log.w("PinyinEngine", "words.txt load failed", t)
             }
         }, "PinyinWordLoader").start()
     }

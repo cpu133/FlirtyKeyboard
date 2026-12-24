@@ -240,4 +240,14 @@ class PinyinCoreTest {
         val combos = groups.flatMap { it.combos }.map { it.first }
         assertTrue("书如" in combos)
     }
+
+    @Test
+    fun wordsAssetContainsBingli() {
+        // 词库资产回归：bingli 必须带「病例」，防止打包/解析回归导致候选栏无中文候选
+        val f = java.io.File("src/main/assets/words.txt")
+        org.junit.Assume.assumeTrue(f.exists())
+        val line = f.useLines { it.firstOrNull { l -> l.startsWith("bingli:") } }
+        assertTrue("words.txt missing bingli key", line != null)
+        assertTrue("bingli missing 病例", line!!.contains("病例"))
+    }
 }

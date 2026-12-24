@@ -63,4 +63,18 @@ class ComposingCursorTest {
             )
         )
     }
+
+    @Test
+    fun shouldForgetWhenCursorLeavesOrSpanChanges() {
+        // 光标在候选区内且跨度匹配：保持记录
+        assertFalse(ComposingCursor.shouldForget(2, 5, 10, 15, 12, 12))
+        // 光标移出候选区：失效
+        assertTrue(ComposingCursor.shouldForget(2, 5, 10, 15, 20, 20))
+        // 候选区跨度与组合串不符：失效
+        assertTrue(ComposingCursor.shouldForget(2, 5, 10, 14, 12, 12))
+        // 未记录过：不失效
+        assertFalse(ComposingCursor.shouldForget(-1, 5, 10, 15, 12, 12))
+        // 组合区已空：任何记录都应失效
+        assertTrue(ComposingCursor.shouldForget(0, 0, -1, -1, 0, 0))
+    }
 }

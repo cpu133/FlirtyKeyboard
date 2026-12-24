@@ -15,6 +15,17 @@ internal object ComposingCursor {
         rel.coerceIn(prefixLength.coerceIn(0, total.coerceAtLeast(0)), total.coerceAtLeast(0))
 
     fun cursorAfterDelete(deletedIndex: Int, newTotal: Int): Int = clamp(deletedIndex, newTotal)
+
+    /**
+     * 记录的相对偏移是否应失效：候选区跨度与组合串不符、或光标已离开候选区（点按正文/方向键移出）时，
+     * 旧偏移会导致下一次退格/插入定位错误，调用方应 clear。未记录过（rel < 0）无需处理。
+     */
+    fun shouldForget(rel: Int, total: Int, candStart: Int, candEnd: Int, selStart: Int, selEnd: Int): Boolean {
+        if (rel < 0) return false
+        if (total <= 0) return true
+        if (candStart < 0 || candEnd - candStart != total) return true
+        return !(selStart == selEnd && selStart in candStart..candEnd)
+    }
 }
 
 /**

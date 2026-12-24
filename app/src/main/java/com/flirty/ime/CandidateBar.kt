@@ -286,7 +286,8 @@ internal fun KeyboardService.updateCandidates() {
     // 紧凑组合原文预览（减少占位，确保首屏立即展示多个中文候选；编辑拼音可通过点按/空格滑移/展开面板◀▶）
     candidateBar.addView(
         candButton(rawDisplay, textColor = palette.textAccent, padDp = 6) {
-            commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
+            // 上屏与预览一致的串（双拼模式为解码后全拼，而非原始双拼键）
+            commitTextAndClear(rawDisplay, trackPrediction = false)
         }.apply { textSize = 13.5f }
     )
     // 26 键中文组合态快捷分词符 '（如 xi'an -> 西安）
