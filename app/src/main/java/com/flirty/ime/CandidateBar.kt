@@ -283,31 +283,22 @@ internal fun KeyboardService.updateCandidates() {
     } else {
         selectedPrefix.toString() + composing.toString()
     }
-    // 组合原文预览（点击可直接上屏当前组合原文）
+    // 紧凑组合原文预览（减少占位，确保首屏立即展示多个中文候选；编辑拼音可通过点按/空格滑移/展开面板◀▶）
     candidateBar.addView(
-        candButton(rawDisplay, textColor = palette.textAccent) {
+        candButton(rawDisplay, textColor = palette.textAccent, padDp = 6) {
             commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
-        }
-    )
-    // 拼音内光标：←/→ 把光标移入拼音区，之后打字中插、退格删光标前一字，候选随编辑刷新
-    candidateBar.addView(
-        candButton("◀", textColor = palette.textAccent) { moveComposingCursor(-1) }
-            .apply { textSize = 14f }
-    )
-    candidateBar.addView(
-        candButton("▶", textColor = palette.textAccent) { moveComposingCursor(1) }
-            .apply { textSize = 14f }
+        }.apply { textSize = 13.5f }
     )
     // 26 键中文组合态快捷分词符 '（如 xi'an -> 西安）
     if (!t9Mode && !englishMode && composing.isNotEmpty() && !composing.endsWith('\'')) {
         candidateBar.addView(
-            candButton("'", textColor = palette.textGold) {
+            candButton("'", textColor = palette.textGold, padDp = 6) {
                 composing.append('\'')
                 sessionPinyin.append('\'')
                 syncComposingToEditor()
                 rememberComposingCursor(composingTotal())
                 updateCandidates()
-            }.apply { textSize = 16f }
+            }.apply { textSize = 15f }
         )
     }
 
@@ -385,6 +376,7 @@ internal fun KeyboardService.updateCandidates() {
 internal fun KeyboardService.candButton(
     label: String,
     textColor: Int = palette.textPrimary,
+    padDp: Int = 10,
     onLongClick: (() -> Unit)? = null,
     click: () -> Unit
 ): Button {
@@ -399,6 +391,7 @@ internal fun KeyboardService.candButton(
         textSize = 16f
         setTextColor(textColor)
         background = makeKeyBg(0x00000000, palette.funcPressed)
+        setPadding(dp(padDp), 0, dp(padDp), 0)
         if (!reused) {
             minWidth = 0
             minimumWidth = 0
@@ -406,7 +399,6 @@ internal fun KeyboardService.candButton(
             minimumHeight = 0
             gravity = Gravity.CENTER
             includeFontPadding = false
-            setPadding(dp(10), 0, dp(10), 0)
         }
         layoutParams = LinearLayout.LayoutParams(-2, -1)
         setOnClickListener { click() }

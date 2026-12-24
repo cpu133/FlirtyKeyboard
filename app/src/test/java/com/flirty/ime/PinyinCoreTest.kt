@@ -229,4 +229,15 @@ class PinyinCoreTest {
         // 单字母元音互换：nehao -> nihao
         assertTrue("你好" in c.correctTypoCandidates("nehao", fuzzyEnabled = false, rules = emptySet()))
     }
+
+    @Test
+    fun shuruReturnsShuRuAndCombos() {
+        val c = PinyinCore(dict + mapOf("shu" to "书数术树属", "ru" to "如入辱乳儒"))
+        c.updateWords(mapOf("shuru" to listOf(WordEntry("输入", 13124))))
+        val kBest = c.buildKBestSentences("shuru", fuzzyEnabled = false, rules = emptySet(), k = 8)
+        assertEquals("输入", kBest.first())
+        val groups = c.twoSyllableComboGroups("shuru", fuzzyEnabled = false, rules = emptySet())
+        val combos = groups.flatMap { it.combos }.map { it.first }
+        assertTrue("书如" in combos)
+    }
 }

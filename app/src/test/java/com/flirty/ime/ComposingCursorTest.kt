@@ -27,13 +27,40 @@ class ComposingCursorTest {
     }
 
     @Test
-    fun terminatorCommitsRawOnlyWhenNoSegmentSelected() {
-        // 未选汉字：空格/回车/标点上屏拼音字母原文
-        assertTrue(TerminatorCommit.commitRaw(isLetterPinyin = true, selectedPrefixLength = 0, composingLength = 4))
+    fun terminatorFollowsPlanARule() {
+        // 方案 A：空格/标点在无中文候选时上屏拼音字母原文；有中文候选时取第一个中文
+        assertTrue(
+            TerminatorCommit.commitRaw(
+                isLetterPinyin = true, selectedPrefixLength = 0, composingLength = 4,
+                hasChineseCandidate = false, isEnter = false
+            )
+        )
+        assertFalse(
+            TerminatorCommit.commitRaw(
+                isLetterPinyin = true, selectedPrefixLength = 0, composingLength = 5,
+                hasChineseCandidate = true, isEnter = false
+            )
+        )
+        // 回车：未选汉字时即使有中文候选也直接上屏拼音原文
+        assertTrue(
+            TerminatorCommit.commitRaw(
+                isLetterPinyin = true, selectedPrefixLength = 0, composingLength = 5,
+                hasChineseCandidate = true, isEnter = true
+            )
+        )
         // 已选一段汉字：尾部拼音取首选
-        assertFalse(TerminatorCommit.commitRaw(isLetterPinyin = true, selectedPrefixLength = 2, composingLength = 3))
+        assertFalse(
+            TerminatorCommit.commitRaw(
+                isLetterPinyin = true, selectedPrefixLength = 2, composingLength = 3,
+                hasChineseCandidate = false, isEnter = false
+            )
+        )
         // T9 / 笔画 / 英文不走拼音字母原文
-        assertFalse(TerminatorCommit.commitRaw(isLetterPinyin = false, selectedPrefixLength = 0, composingLength = 4))
-        assertFalse(TerminatorCommit.commitRaw(isLetterPinyin = true, selectedPrefixLength = 0, composingLength = 0))
+        assertFalse(
+            TerminatorCommit.commitRaw(
+                isLetterPinyin = false, selectedPrefixLength = 0, composingLength = 4,
+                hasChineseCandidate = false, isEnter = false
+            )
+        )
     }
 }

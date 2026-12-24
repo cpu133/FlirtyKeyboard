@@ -993,8 +993,12 @@ class KeyboardService : InputMethodService() {
         return total
     }
 
-    /** 把光标放到组合串的相对位置（夹紧在组合区内），并同步编辑器选区；编辑器尚未回报新候选区时只记内部偏移。 */
-    private fun placeComposingCursor(rel: Int): Boolean {
+    /**
+     * 把光标放到组合串的相对位置（夹紧在组合区内），并同步编辑器选区。
+     * @param afterSync 为 true 表示刚调用完 setComposingText（editorCandEnd 尚未收到异步回调），
+     *                  此时只要 editorCandStart >= 0 即可直接以 editorCandStart + target 定位，避免光标跳回末尾。
+     */
+    private fun placeComposingCursor(rel: Int, afterSync: Boolean = false): Boolean {
         val total = composingTotal()
         if (total == 0) {
             clearComposingCursor()
@@ -1002,7 +1006,8 @@ class KeyboardService : InputMethodService() {
         }
         val target = ComposingCursor.clamp(rel, total)
         composingCursorRel = target
-        if (editorCandStart < 0 || editorCandEnd - editorCandStart != total) return false
+        if (editorCandStart < 0) return false
+        if (!afterSync && editorCandEnd - editorCandStart != total) return false
         val pos = editorCandStart + target
         val moved = try {
             currentInputConnection?.setSelection(pos, pos)
@@ -1015,6 +1020,34 @@ class KeyboardService : InputMethodService() {
             editorCandEnd = editorCandStart + total
         }
         return moved == true
+    }
+
+    /** 原子化同步组合文本并把光标定位到相对偏移 targetRel（防止 setComposingText 把光标重置到末尾）。 */
+    private fun syncComposingAndPlaceCursor(targetRel: Int) {
+        val ic = currentInputConnection
+        val total = composingTotal()
+        val clamped = ComposingCursor.clamp(targetRel, total)
+        composingCursorRel = if (total == 0) -1 else clamped
+        if (ic == null) return
+        ic.beginBatchEdit()
+        try {
+            syncComposingToEditor()
+            if (total > 0 && editorCandStart >= 0 && clamped < total) {
+                val pos = editorCandStart + clamped
+                val moved = try {
+                    ic.setSelection(pos, pos)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (moved) {
+                    editorSelStart = pos
+                    editorSelEnd = pos
+                    editorCandEnd = editorCandStart + total
+                }
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
     }
 
     /** 在组合区内移动光标（不越出拼音区）；无组合时返回 false。 */
@@ -1066,19 +1099,8 @@ class KeyboardService : InputMethodService() {
                 if (t9LockedSyl.isNotEmpty() && composing.length < t9LockedSyl.length) {
                     t9LockedSyl = ""
                 }
-                syncComposingToEditor()
-                // 光标停留在删除处（删除前一字）以便连续退格；删末尾时即新末尾
-                rememberComposingCursor(ComposingCursor.cursorAfterDelete(delIdx, composingTotal()))
-                if (editorCandStart >= 0 && hasComposing()) {
-                    val newPos = editorCandStart + delIdx
-                    try {
-                        currentInputConnection?.setSelection(newPos, newPos)
-                    } catch (_: Throwable) {
-                    }
-                    editorSelStart = newPos
-                    editorSelEnd = newPos
-                    editorCandEnd = editorCandStart + composingTotal()
-                }
+                // 原子同步组合串并将光标停留在删除处（删除前一字）以便连续退格
+                syncComposingAndPlaceCursor(ComposingCursor.cursorAfterDelete(delIdx, composingTotal()))
                 updateT9SideBar()
                 updateCandidates()
                 if (panelMode == PanelMode.CANDIDATES) {
@@ -1104,18 +1126,7 @@ class KeyboardService : InputMethodService() {
                     sessionPinyin.clear()
                     sessionDirty = false
                 }
-                syncComposingToEditor()
-                rememberComposingCursor(ComposingCursor.cursorAfterDelete(delIdx, composingTotal()))
-                if (editorCandStart >= 0 && hasComposing()) {
-                    val newPos = editorCandStart + delIdx
-                    try {
-                        currentInputConnection?.setSelection(newPos, newPos)
-                    } catch (_: Throwable) {
-                    }
-                    editorSelStart = newPos
-                    editorSelEnd = newPos
-                    editorCandEnd = editorCandStart + composingTotal()
-                }
+                syncComposingAndPlaceCursor(ComposingCursor.cursorAfterDelete(delIdx, composingTotal()))
                 updateT9SideBar()
                 updateCandidates()
                 if (panelMode == PanelMode.CANDIDATES) {
@@ -1153,8 +1164,8 @@ class KeyboardService : InputMethodService() {
     internal fun handleEnter() {
         cancelMultiTap(commit = true)
         if (hasComposing()) {
-            // 空格/回车/标点统一：未选汉字时上屏拼音字母原文，已选一段时尾部取首选
-            commitUnselected()
+            // 回车：26 键未选汉字时直接上屏拼音原文，已选一段或其它模式走首选
+            commitUnselected(isEnter = true)
             return
         }
         if (lastCommitted.isNotEmpty() || undoStack.isNotEmpty()) {
@@ -2660,8 +2671,7 @@ class KeyboardService : InputMethodService() {
                     )
                     if (insertRel < total) {
                         composing.insert(insertRel - selectedPrefix.length, outCh)
-                        syncComposingToEditor()
-                        placeComposingCursor(insertRel + 1)
+                        syncComposingAndPlaceCursor(insertRel + 1)
                     } else {
                         composing.append(outCh)
                         syncComposingToEditor()
@@ -2673,14 +2683,14 @@ class KeyboardService : InputMethodService() {
                         buildKeyboard()
                     }
                 } else if (shiftState != ShiftState.OFF && isAsciiLetter) {
-                    if (hasComposing()) commitPinyin()
+                    if (hasComposing()) commitUnselected()
                     commitTextAndClear(label.uppercase(), trackPrediction = false)
                     if (shiftState == ShiftState.ONCE) {
                         shiftState = ShiftState.OFF
                         buildKeyboard()
                     }
                 } else if (englishMode || !isAsciiLetter) {
-                    // 标点/符号终止键：未选汉字时拼音字母直接上屏
+                    // 标点/符号终止键（方案 A）：有中文候选选第一个，无中文候选上屏拼音字母
                     if (hasComposing()) commitUnselected()
                     commitSmartPunctOrText(label)
                 } else {
@@ -2698,8 +2708,7 @@ class KeyboardService : InputMethodService() {
                         } else {
                             sessionDirty = true
                         }
-                        syncComposingToEditor()
-                        placeComposingCursor(insertRel + 1)
+                        syncComposingAndPlaceCursor(insertRel + 1)
                     } else {
                         composing.append(lower)
                         if (!sessionDirty) sessionPinyin.append(lower)
@@ -2825,13 +2834,21 @@ class KeyboardService : InputMethodService() {
     }
 
     /**
-     * 终止键（空格/回车/标点）上屏：未选汉字时拼音字母直接上屏（双拼解码为全拼字母，
-     * 去分词符），不默认取首个中文候选；已选一段汉字时尾部取首选，其余模式同 commitPinyin。
+     * 终止键（空格/回车/标点）上屏（方案 A）：
+     * - 回车：26 键未选汉字时上屏拼音字母原文；
+     * - 空格/标点：有中文候选时选第一个中文（commitPinyin），无中文候选时直接上屏拼音字母原文；
+     * - 已选一段汉字或 T9/笔画/英文模式走 commitPinyin。
      */
-    internal fun commitUnselected() {
+    internal fun commitUnselected(isEnter: Boolean = false) {
         if (!hasComposing()) return
         val isLetterPinyin = !t9Mode && !strokeMode && !isEnglishComposingMode()
-        if (!TerminatorCommit.commitRaw(isLetterPinyin, selectedPrefix.length, composing.length)) {
+        val hasChineseCand = if (isLetterPinyin && selectedPrefix.isEmpty() && composing.isNotEmpty() && !isEnter) {
+            val top = queryPinyinCandidates(composing.toString(), limit = 1).firstOrNull()
+            top != null && top.text.any { it in '\u4e00'..'\u9fff' }
+        } else {
+            false
+        }
+        if (!TerminatorCommit.commitRaw(isLetterPinyin, selectedPrefix.length, composing.length, hasChineseCand, isEnter)) {
             commitPinyin()
             return
         }

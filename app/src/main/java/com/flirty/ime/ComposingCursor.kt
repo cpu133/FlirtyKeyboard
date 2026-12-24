@@ -18,11 +18,20 @@ internal object ComposingCursor {
 }
 
 /**
- * 空格 / 回车 / 标点等终止键的上屏决策：
- * 26 键拼音（全拼/双拼）且尚未选过任何汉字时上屏拼音字母原文；
- * 已选一段汉字（selectedPrefix 非空）、T9/笔画/英文模式则走首选候选（commitPinyin）。
+ * 空格 / 标点 / 回车等终止键的上屏决策（方案 A）：
+ * - 回车（isEnter = true）：26 键拼音未选汉字时直接上屏拼音字母原文；
+ * - 空格 / 标点（isEnter = false）：有中文候选时选第一个中文候选，无中文候选时直接上屏拼音字母原文；
+ * - 已选过分段汉字（selectedPrefixLength > 0）或 T9/笔画/英文模式走首选候选（commitPinyin）。
  */
 internal object TerminatorCommit {
-    fun commitRaw(isLetterPinyin: Boolean, selectedPrefixLength: Int, composingLength: Int): Boolean =
-        isLetterPinyin && composingLength > 0 && selectedPrefixLength == 0
+    fun commitRaw(
+        isLetterPinyin: Boolean,
+        selectedPrefixLength: Int,
+        composingLength: Int,
+        hasChineseCandidate: Boolean = false,
+        isEnter: Boolean = false
+    ): Boolean {
+        if (!isLetterPinyin || composingLength <= 0 || selectedPrefixLength > 0) return false
+        return isEnter || !hasChineseCandidate
+    }
 }
