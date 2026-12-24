@@ -18,7 +18,10 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.InputType
+import android.text.SpannableString
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -43,7 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import kotlin.math.abs
 
-/** 慧撩输入法：拼音键盘 + 聊骚模式。 */
+/** 智撩输入法：拼音键盘 + 聊骚模式。 */
 internal enum class PanelMode { KEYBOARD, FLIRT, EMOJI, CLIPBOARD, CANDIDATES, EDIT, VOICE }
 internal enum class FlirtTab { REPLY, WRITE, PHRASES }
 
@@ -919,6 +922,22 @@ class KeyboardService : InputMethodService() {
         }
     } catch (_: Throwable) {
         ""
+    }
+
+    /** 中/EN 模式按钮文字：当前模式半边黑色加粗强调，另一半浅灰（"中"=0，"EN"=2..5）。 */
+    internal fun modeLabelSpan(): CharSequence {
+        val sp = SpannableString("中/EN")
+        val black = 0xFF111111.toInt()
+        if (englishMode) {
+            sp.setSpan(ForegroundColorSpan(palette.textHint), 0, 2, 0)
+            sp.setSpan(StyleSpan(android.graphics.Typeface.BOLD), 2, 5, 0)
+            sp.setSpan(ForegroundColorSpan(black), 2, 5, 0)
+        } else {
+            sp.setSpan(StyleSpan(android.graphics.Typeface.BOLD), 0, 1, 0)
+            sp.setSpan(ForegroundColorSpan(black), 0, 1, 0)
+            sp.setSpan(ForegroundColorSpan(palette.textHint), 2, 5, 0)
+        }
+        return sp
     }
 
     internal fun keyButton(
@@ -2555,13 +2574,14 @@ class KeyboardService : InputMethodService() {
         }
 
         val lb = keyButton(
-            label = if (englishMode) "EN" else "中",
+            label = "中/EN",
             w = 42,
             isFunc = true,
             active = englishMode,
             textSp = 14f,
-            textColor = if (englishMode) palette.textAccent else palette.textPrimary
+            textColor = palette.textPrimary
         ).apply {
+            text = modeLabelSpan()
             setOnClickListener {
                 if (hasComposing()) commitPinyin()
                 englishMode = !englishMode
@@ -2683,9 +2703,10 @@ class KeyboardService : InputMethodService() {
         bottomRight.addView(spaceKeyView())
         bottomRight.addView(punctKeyView(if (englishMode) "." else "。", if (englishMode) "。" else ".", w = 30))
         bottomRight.addView(keyButton(
-            label = if (englishMode) "EN" else "中", w = 36, isFunc = true, active = englishMode, textSp = 12f,
-            textColor = if (englishMode) palette.textAccent else palette.textPrimary
+            label = "中/EN", w = 36, isFunc = true, active = englishMode, textSp = 12f,
+            textColor = palette.textPrimary
         ).apply {
+            text = modeLabelSpan()
             setOnClickListener {
                 if (hasComposing()) commitPinyin()
                 englishMode = !englishMode

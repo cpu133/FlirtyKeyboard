@@ -104,7 +104,7 @@ class SettingsActivity : Activity() {
 
         // 标题
         root.addView(TextView(this).apply {
-            text = "⚙️ 慧撩输入法设置"
+            text = "⚙️ 智撩输入法设置"
             textSize = 22f
             setTextColor(0xFFFFFFFF.toInt())
             setPadding(0, 0, 0, dp(4))
@@ -796,7 +796,7 @@ class SettingsActivity : Activity() {
         root.addView(btnRow)
 
         val sysImeBtn = Button(this).apply {
-            text = "打开系统输入法设置（启用/切换慧撩输入法）"
+            text = "打开系统输入法设置（启用/切换智撩输入法）"
             isAllCaps = false
             textSize = 13.5f
             setTextColor(0xFF7DD3FC.toInt())
@@ -815,7 +815,7 @@ class SettingsActivity : Activity() {
         root.addView(sysImeBtn)
 
         root.addView(TextView(this).apply {
-            text = "慧撩输入法 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            text = "智撩输入法 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
             textSize = 12f
             setTextColor(0xFF7A7A95.toInt())
             gravity = Gravity.CENTER
