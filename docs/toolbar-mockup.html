@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>顶栏统一 emoji 容器 mockup</title>
+<style>
+  body { background:#e8ebf2; font-family:system-ui,sans-serif; padding:24px; }
+  h2 { font-size:14px; color:#555; font-weight:600; margin:0 0 12px; }
+  .bar { display:flex; gap:8px; align-items:center; background:#dfe3ec; padding:8px; border-radius:14px; width:max-content; }
+  .btn {
+    width:52px; height:52px; border-radius:12px; background:#d7dce6;
+    display:flex; align-items:center; justify-content:center;
+    font-size:26px; line-height:1; box-shadow:0 1px 0 rgba(0,0,0,.06);
+  }
+  .btn.txt { font-size:15px; color:#2563eb; font-weight:600; }
+  .note { margin-top:14px; font-size:12px; color:#777; max-width:520px; line-height:1.6; }
+</style>
+</head>
+<body>
+<h2>方案：全 emoji + 统一圆角浅灰容器（52px / r12 / #d7dce6 / emoji 26px）</h2>
+<div class="bar">
+  <div class="btn">✨</div>
+  <div class="btn">😊</div>
+  <div class="btn">📋</div>
+  <div class="btn">🎤</div>
+  <div class="btn txt">9键</div>
+  <div class="btn txt">笔画</div>
+  <div class="btn txt">编辑</div>
+</div>
+<div class="note">
+  AI 按钮改为 ✨（去掉像素机器人和红色 AI 字），与 😊📋🎤 同规格容器；
+  文字按钮（9键/笔画/编辑）保持文字但套同一容器，整条工具栏尺寸、内边距完全一致。
+  对应 Android 实现：topBarButton 统一 w=38dp / 15sp / funcBg 圆角芯片。
+</div>
+</body>
+</html>

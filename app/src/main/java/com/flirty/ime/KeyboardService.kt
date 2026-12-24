@@ -571,25 +571,31 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val flirtBtn = topBarButton("🤖AI", w = 42, textSp = 13f, textColor = palette.textPink) {
+        // 顶栏统一规格：圆角浅灰底容器；AI 按钮为紫色星芒 + 紫色 AI 字标，其余为彩色 emoji
+        val flirtBtn = topBarButton("AI", w = 46, textSp = 13f, textColor = 0xFF7C6CF6.toInt()) {
             switchPanel(if (panelMode == PanelMode.FLIRT) PanelMode.KEYBOARD else PanelMode.FLIRT)
+        }.apply {
+            textStyle = android.graphics.Typeface.BOLD
+            val d = getDrawable(R.drawable.ic_ai_sparkle)
+            d?.setBounds(0, 0, dp(15), dp(15))
+            setCompoundDrawablesRelative(d, null, null, null)
         }
         flirtTopBtn = flirtBtn
         topRow.addView(flirtBtn)
 
-        val emojiBtn = topBarButton("😊", w = 36, textSp = 15f) {
+        val emojiBtn = topBarButton("😊", w = 38, textSp = 15f) {
             switchPanel(if (panelMode == PanelMode.EMOJI) PanelMode.KEYBOARD else PanelMode.EMOJI)
         }
         emojiTopBtn = emojiBtn
         topRow.addView(emojiBtn)
 
-        val clipBtn = topBarButton("📋", w = 36, textSp = 14f) {
+        val clipBtn = topBarButton("📋", w = 38, textSp = 15f) {
             switchPanel(if (panelMode == PanelMode.CLIPBOARD) PanelMode.KEYBOARD else PanelMode.CLIPBOARD)
         }
         clipTopBtn = clipBtn
         topRow.addView(clipBtn)
 
-        val voiceBtn = topBarButton("🎤", w = 36, textSp = 14f) {
+        val voiceBtn = topBarButton("🎤", w = 38, textSp = 15f) {
             if (panelMode == PanelMode.VOICE) {
                 switchPanel(PanelMode.KEYBOARD)
             } else {
@@ -1694,9 +1700,9 @@ class KeyboardService : InputMethodService() {
                 panelMode == PanelMode.FLIRT -> "✕"
                 ScreenReplyBus.busy -> "⏳"
                 ScreenReplyBus.unread && ScreenReplyBus.latestReplies.isNotEmpty() -> "AI·${ScreenReplyBus.latestReplies.size}"
-                else -> "🤖AI"
+                else -> "AI"
             }
-            setTextColor(if (ScreenReplyBus.unread && panelMode != PanelMode.FLIRT) palette.textGold else palette.textPink)
+            setTextColor(if (ScreenReplyBus.unread && panelMode != PanelMode.FLIRT) palette.textGold else 0xFF7C6CF6.toInt())
             background = if (panelMode == PanelMode.FLIRT) {
                 makeKeyBg(palette.activeBg, palette.activePressed)
             } else {
