@@ -19,10 +19,11 @@ import android.widget.Toast
 internal fun KeyboardService.updateCandidates() {
     if (!isCandidateBarReady()) return
     updateTopBarButtons()
-    // 拼音组合行（候选栏上方独立行）：平时小字预览，点按切换大字编辑态并显示光标｜；
-    // 候选栏因此不再放原文预览按钮，横向空间让给汉字候选
+    // 拼音组合行（候选栏上方独立行）：左对齐紧凑预览，点按切换大字编辑态并显示光标｜；
+    // 右侧仅在 26 键拼音长度 >= 2 且末尾非 ' 时展示分词符 '，候选栏 100% 留给候选词
     val showPinyin = hasComposing() && !strokeMode && !isEnglishComposingMode()
-    pinyinLine.visibility = if (showPinyin) View.VISIBLE else View.GONE
+    pinyinRow.visibility = if (showPinyin) View.VISIBLE else View.GONE
+    pinyinDivider.visibility = if (showPinyin) View.VISIBLE else View.GONE
     if (showPinyin) {
         val pyDisp = if (t9Mode && !englishMode && t9LockedSyl.isNotEmpty()) {
             selectedPrefix.toString() + t9LockedSyl + composing.toString().drop(t9LockedSyl.length.coerceAtMost(composing.length))
@@ -31,17 +32,21 @@ internal fun KeyboardService.updateCandidates() {
         } else {
             selectedPrefix.toString() + composing.toString()
         }
-        pinyinLine.layoutParams.height = dp(if (pinyinEditing) 34 else 24)
+        pinyinRow.layoutParams.height = dp(if (pinyinEditing) 32 else 22)
+        pinyinDivider.setBackgroundColor(palette.funcBg)
         if (pinyinEditing) {
             val rel = composingCursorOffset().coerceIn(0, pyDisp.length)
             pinyinLine.text = pyDisp.substring(0, rel) + "｜" + pyDisp.substring(rel)
-            pinyinLine.textSize = 19f
+            pinyinLine.textSize = 18f
             pinyinLine.setTextColor(palette.textAccent)
         } else {
             pinyinLine.text = pyDisp
             pinyinLine.textSize = 12f
             pinyinLine.setTextColor(palette.textHint)
         }
+        val showSep = !t9Mode && !englishMode && composing.length >= 2 && !composing.endsWith('\'')
+        pinyinSepBtn.visibility = if (showSep) View.VISIBLE else View.GONE
+        pinyinSepBtn.setTextColor(palette.textGold)
     } else {
         pinyinEditing = false
     }
@@ -303,19 +308,7 @@ internal fun KeyboardService.updateCandidates() {
         return
     }
 
-    // 26 键中文组合态快捷分词符 '（如 xi'an -> 西安）
-    if (!t9Mode && !englishMode && composing.isNotEmpty() && !composing.endsWith('\'')) {
-        candidateBar.addView(
-            candButton("'", textColor = palette.textGold, padDp = 6) {
-                composing.append('\'')
-                sessionPinyin.append('\'')
-                syncComposingToEditor()
-                rememberComposingCursor(composingTotal())
-                updateCandidates()
-            }.apply { textSize = 15f }
-        )
-    }
-
+    // 分词符 ' 已移至顶部拼音行右侧，候选栏此处直接展示快捷短语与中文/英文候选
     if (composing.isNotEmpty()) {
         // 快捷短语（常用语）优先展示
         if (!t9Mode && !isPasswordField) {

@@ -54,8 +54,11 @@ class KeyboardService : InputMethodService() {
     private lateinit var rootView: LinearLayout
     internal lateinit var candidateBar: LinearLayout
     internal lateinit var candidateScroll: HorizontalScrollView
-    /** 组合拼音行：平时小字预览，点按切换大字编辑态（参考主流 IME 布局）。 */
+    /** 组合拼音行容器（左对齐拼音 + 右侧分词符 '）：平时小字预览，点按切换大字编辑态。 */
+    internal lateinit var pinyinRow: LinearLayout
     internal lateinit var pinyinLine: TextView
+    internal lateinit var pinyinSepBtn: Button
+    internal lateinit var pinyinDivider: View
     internal var pinyinEditing = false
     internal lateinit var keysArea: LinearLayout
     internal fun isCandidateBarReady(): Boolean = ::candidateBar.isInitialized
@@ -190,6 +193,7 @@ class KeyboardService : InputMethodService() {
     private var clipTopBtn: Button? = null
     private var voiceTopBtn: Button? = null
     private var expandCandBtn: Button? = null
+    private var expandDivider: View? = null
     private var hideTopBtn: Button? = null
     internal var speechRecognizer: SpeechRecognizer? = null
     internal var voiceStatusText: TextView? = null
@@ -597,10 +601,32 @@ class KeyboardService : InputMethodService() {
         val csParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         topRow.addView(candidateScroll, csParams)
 
-        val expandBtn = topBarButton("▾", w = 34, textSp = 16f, textColor = palette.textAccent) {
-            switchPanel(if (panelMode == PanelMode.CANDIDATES) PanelMode.KEYBOARD else PanelMode.CANDIDATES)
-        }.apply {
+        val expDiv = View(this).apply {
+            setBackgroundColor(palette.funcBg)
             visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(18)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+        }
+        expandDivider = expDiv
+        topRow.addView(expDiv)
+
+        val expandBtn = Button(this).apply {
+            text = "▾"
+            isAllCaps = false
+            textSize = 16f
+            setTextColor(palette.textAccent)
+            background = makeKeyBg(0x00000000, palette.funcPressed)
+            setPadding(0, 0, 0, 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            visibility = View.GONE
+            setOnClickListener {
+                vibrate(this)
+                switchPanel(if (panelMode == PanelMode.CANDIDATES) PanelMode.KEYBOARD else PanelMode.CANDIDATES)
+            }
         }
         expandCandBtn = expandBtn
         topRow.addView(expandBtn)
@@ -610,34 +636,70 @@ class KeyboardService : InputMethodService() {
             isAllCaps = false
             textSize = 14f
             setTextColor(palette.textHint)
-            background = makeKeyBg(palette.rootBg, palette.funcPressed)
+            background = makeKeyBg(0x00000000, palette.funcPressed)
             setPadding(0, 0, 0, 0)
             minWidth = 0
             minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(34))
-            setOnClickListener { requestHideSelf(0) }
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            setOnClickListener {
+                vibrate(this)
+                requestHideSelf(0)
+            }
         }
         hideTopBtn = hideBtn
         topRow.addView(hideBtn)
 
-        // 拼音组合行（候选栏上方）：小字预览 / 点按大字编辑
+        // 拼音组合行（候选栏上方）：左对齐紧凑预览 + 右侧分词符 '（仅打字态显示）
         pinyinLine = TextView(this).apply {
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
             includeFontPadding = false
             textSize = 12f
             setTextColor(palette.textHint)
-            background = makeKeyBg(palette.rootBg, palette.funcPressed)
+            setPadding(dp(10), 0, dp(6), 0)
+            background = makeKeyBg(0x00000000, palette.funcPressed)
             setOnClickListener {
                 vibrate(this)
                 pinyinEditing = !pinyinEditing
                 updateCandidates()
             }
+        }
+        pinyinSepBtn = Button(this).apply {
+            text = "'"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(palette.textGold)
+            background = makeKeyBg(0x00000000, palette.funcPressed)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            visibility = View.GONE
+            setOnClickListener {
+                vibrate(this)
+                composing.append('\'')
+                sessionPinyin.append('\'')
+                syncComposingToEditor()
+                rememberComposingCursor(composingTotal())
+                updateCandidates()
+            }
+        }
+        pinyinRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            addView(pinyinLine, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(pinyinSepBtn, LinearLayout.LayoutParams(-2, -1))
+        }
+        pinyinDivider = View(this).apply {
+            setBackgroundColor(palette.funcBg)
             visibility = View.GONE
         }
-        rootView.addView(pinyinLine, LinearLayout.LayoutParams(-1, dp(26)))
+        rootView.addView(pinyinRow, LinearLayout.LayoutParams(-1, dp(22)))
+        rootView.addView(pinyinDivider, LinearLayout.LayoutParams(-1, 1))
         rootView.addView(topRow, LinearLayout.LayoutParams(-1, dp(38)))
 
         // 键盘区
@@ -1573,6 +1635,8 @@ class KeyboardService : InputMethodService() {
     internal fun updateTopBarButtons() {
         val showToolIcons = !hasComposing()
         flirtTopBtn?.apply {
+            // 打字选词态隐藏「撩」，让候选栏从最左侧贴边展示；空闲态或「撩」面板打开时展示
+            visibility = if (showToolIcons || panelMode == PanelMode.FLIRT) View.VISIBLE else View.GONE
             text = when {
                 panelMode == PanelMode.FLIRT -> "✕"
                 ScreenReplyBus.busy -> "⏳"
@@ -1610,6 +1674,10 @@ class KeyboardService : InputMethodService() {
                 makeKeyBg(palette.funcBg, palette.funcPressed)
             }
         }
+        expandDivider?.apply {
+            visibility = if (hasComposing()) View.VISIBLE else View.GONE
+            setBackgroundColor(palette.funcBg)
+        }
         expandCandBtn?.apply {
             visibility = if (hasComposing()) View.VISIBLE else View.GONE
             text = if (panelMode == PanelMode.CANDIDATES) "▴" else "▾"
@@ -1617,12 +1685,14 @@ class KeyboardService : InputMethodService() {
             background = if (panelMode == PanelMode.CANDIDATES) {
                 makeKeyBg(palette.activeBg, palette.activePressed)
             } else {
-                makeKeyBg(palette.funcBg, palette.funcPressed)
+                makeKeyBg(0x00000000, palette.funcPressed)
             }
         }
         hideTopBtn?.apply {
+            // 右侧单按钮互斥：打字态显示展开候选 ▾，空闲态显示收起键盘 ▼，避免两个下箭头并排混淆
+            visibility = if (hasComposing()) View.GONE else View.VISIBLE
             setTextColor(palette.textHint)
-            background = makeKeyBg(palette.rootBg, palette.funcPressed)
+            background = makeKeyBg(0x00000000, palette.funcPressed)
         }
     }
 
