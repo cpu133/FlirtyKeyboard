@@ -289,6 +289,15 @@ internal fun KeyboardService.updateCandidates() {
             commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
         }
     )
+    // 拼音内光标：←/→ 把光标移入拼音区，之后打字中插、退格删光标前一字，候选随编辑刷新
+    candidateBar.addView(
+        candButton("◀", textColor = palette.textAccent) { moveComposingCursor(-1) }
+            .apply { textSize = 14f }
+    )
+    candidateBar.addView(
+        candButton("▶", textColor = palette.textAccent) { moveComposingCursor(1) }
+            .apply { textSize = 14f }
+    )
     // 26 键中文组合态快捷分词符 '（如 xi'an -> 西安）
     if (!t9Mode && !englishMode && composing.isNotEmpty() && !composing.endsWith('\'')) {
         candidateBar.addView(
@@ -296,6 +305,7 @@ internal fun KeyboardService.updateCandidates() {
                 composing.append('\'')
                 sessionPinyin.append('\'')
                 syncComposingToEditor()
+                rememberComposingCursor(composingTotal())
                 updateCandidates()
             }.apply { textSize = 16f }
         )

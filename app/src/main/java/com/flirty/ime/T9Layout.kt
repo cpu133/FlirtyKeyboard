@@ -43,6 +43,7 @@ internal fun KeyboardService.handleT9DigitTap(digit: Char, letters: String) {
         composing.append(digit)
         sessionPinyin.append(digit)
         syncComposingToEditor()
+        rememberComposingCursor(composingTotal())
         updateT9SideBar()
         updateCandidates()
         return
@@ -315,6 +316,7 @@ internal fun KeyboardService.buildT9MainRows() {
                 selectedPrefixSimp.clear()
                 sessionPinyin.clear()
                 sessionDirty = false
+                clearComposingCursor()
                 t9LockedSyl = ""
                 t9LockedSyls.clear()
                 syncComposingToEditor()

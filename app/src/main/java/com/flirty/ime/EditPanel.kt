@@ -116,9 +116,13 @@ internal fun KeyboardService.buildEditPanel(panelHeight: Int): View {
         orientation = LinearLayout.HORIZONTAL
         layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
     }
-    row2.addView(editBtn("←", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT) })
+    row2.addView(editBtn("←", isAccent = true) {
+        if (!moveComposingCursor(-1)) sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT)
+    })
     row2.addView(editBtn("↓", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_DOWN) })
-    row2.addView(editBtn("→", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
+    row2.addView(editBtn("→", isAccent = true) {
+        if (!moveComposingCursor(1)) sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+    })
     row2.addView(editBtn("复制") {
         val ic = currentInputConnection
         val selected = ic?.getSelectedText(0)
@@ -202,6 +206,25 @@ internal fun KeyboardService.buildExpandedCandidatesPanel(panelHeight: Int): Vie
     if (!strokeMode && !isEnglishComposingMode()) {
         header.addView(toneBtn)
     }
+    // 拼音内光标：选汉字前把光标移入剩余拼音，编辑后候选随拼音刷新（退格已按光标删）
+    fun navBtn(label: String, delta: Int) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 16f
+        setTextColor(palette.textAccent)
+        background = makeKeyBg(palette.funcBg, palette.funcPressed)
+        setPadding(0, 0, 0, 0)
+        minHeight = 0
+        minimumHeight = 0
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(34))
+        setOnClickListener {
+            vibrate(this)
+            moveComposingCursor(delta)
+        }
+    }
+    header.addView(navBtn("◀", -1))
+    header.addView(navBtn("▶", 1))
     header.addView(backspaceButton().apply {
         layoutParams = LinearLayout.LayoutParams(dp(56), dp(34))
     })

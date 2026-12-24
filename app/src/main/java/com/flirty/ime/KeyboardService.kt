@@ -153,6 +153,8 @@ class KeyboardService : InputMethodService() {
     private var editorSelEnd: Int = -1
     private var editorCandStart: Int = -1
     private var editorCandEnd: Int = -1
+    /** 组合串内光标相对偏移（0..selectedPrefix+composing）；-1 表示未知，退回编辑器上报/末尾。 */
+    private var composingCursorRel: Int = -1
 
     private val pairedPunct: Map<String, String> = mapOf(
         "（" to "（）",
@@ -749,6 +751,7 @@ class KeyboardService : InputMethodService() {
         composing.clear()
         sessionPinyin.clear()
         sessionDirty = false
+        clearComposingCursor()
         lastCommitted = newText
         updateCandidates()
     }
@@ -955,10 +958,27 @@ class KeyboardService : InputMethodService() {
 
     internal fun hasComposing(): Boolean = composing.isNotEmpty() || selectedPrefix.isNotEmpty()
 
-    /** 返回光标在当前组合串（selectedPrefix + composing）中的相对偏移；若不可用则返回末尾。 */
+    internal fun composingTotal(): Int = selectedPrefix.length + composing.length
+
+    internal fun rememberComposingCursor(rel: Int) {
+        val total = composingTotal()
+        composingCursorRel = if (total == 0) -1 else ComposingCursor.clamp(rel, total)
+    }
+
+    internal fun clearComposingCursor() {
+        composingCursorRel = -1
+    }
+
+    /**
+     * 返回光标在当前组合串（selectedPrefix + composing）中的相对偏移。
+     * 优先用内部记录（插入/退格/方向键后立即更新，不等编辑器异步回报），
+     * 其次用 onUpdateSelection 的候选区上报，最后退回末尾。
+     */
     private fun composingCursorOffset(): Int {
-        val total = selectedPrefix.length + composing.length
-        return if (
+        val total = composingTotal()
+        if (total == 0) return 0
+        if (composingCursorRel in 0..total) return composingCursorRel
+        if (
             !strokeMode &&
             editorCandStart >= 0 &&
             editorCandEnd >= editorCandStart &&
@@ -966,10 +986,50 @@ class KeyboardService : InputMethodService() {
             editorSelStart == editorSelEnd &&
             editorSelStart in editorCandStart..editorCandEnd
         ) {
-            editorSelStart - editorCandStart
-        } else {
-            total
+            val rel = editorSelStart - editorCandStart
+            composingCursorRel = rel
+            return rel
         }
+        return total
+    }
+
+    /** 把光标放到组合串的相对位置（夹紧在组合区内），并同步编辑器选区；编辑器尚未回报新候选区时只记内部偏移。 */
+    private fun placeComposingCursor(rel: Int): Boolean {
+        val total = composingTotal()
+        if (total == 0) {
+            clearComposingCursor()
+            return false
+        }
+        val target = ComposingCursor.clamp(rel, total)
+        composingCursorRel = target
+        if (editorCandStart < 0 || editorCandEnd - editorCandStart != total) return false
+        val pos = editorCandStart + target
+        val moved = try {
+            currentInputConnection?.setSelection(pos, pos)
+        } catch (_: Throwable) {
+            false
+        }
+        if (moved == true) {
+            editorSelStart = pos
+            editorSelEnd = pos
+            editorCandEnd = editorCandStart + total
+        }
+        return moved == true
+    }
+
+    /** 在组合区内移动光标（不越出拼音区）；无组合时返回 false。 */
+    internal fun moveComposingCursor(delta: Int): Boolean {
+        if (!hasComposing() || strokeMode || delta == 0) return false
+        val total = composingTotal()
+        val newRel = ComposingCursor.move(composingCursorOffset(), delta, total)
+        if (editorCandStart >= 0 && editorCandEnd - editorCandStart == total) {
+            placeComposingCursor(newRel)
+            return true
+        }
+        // 编辑器尚未回报候选区：先记住目标相对位置，再用方向键让编辑器移动
+        composingCursorRel = newRel
+        sendKeyDownUp(if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
+        return true
     }
 
     internal fun performBackspace() {
@@ -1007,13 +1067,17 @@ class KeyboardService : InputMethodService() {
                     t9LockedSyl = ""
                 }
                 syncComposingToEditor()
-                // 若删的是组合串中间字符，保持光标停留在删除处以便连续退格
-                if (delIdx < total - 1 && editorCandStart >= 0 && hasComposing()) {
+                // 光标停留在删除处（删除前一字）以便连续退格；删末尾时即新末尾
+                rememberComposingCursor(ComposingCursor.cursorAfterDelete(delIdx, composingTotal()))
+                if (editorCandStart >= 0 && hasComposing()) {
                     val newPos = editorCandStart + delIdx
-                    currentInputConnection?.setSelection(newPos, newPos)
+                    try {
+                        currentInputConnection?.setSelection(newPos, newPos)
+                    } catch (_: Throwable) {
+                    }
                     editorSelStart = newPos
                     editorSelEnd = newPos
-                    editorCandEnd = editorCandStart + (selectedPrefix.length + composing.length)
+                    editorCandEnd = editorCandStart + composingTotal()
                 }
                 updateT9SideBar()
                 updateCandidates()
@@ -1022,9 +1086,17 @@ class KeyboardService : InputMethodService() {
                 }
             }
             selectedPrefix.isNotEmpty() -> {
-                selectedPrefix.deleteCharAt(selectedPrefix.length - 1)
-                if (selectedPrefixSimp.isNotEmpty()) {
-                    selectedPrefixSimp.deleteCharAt(selectedPrefixSimp.length - 1)
+                // 光标在已选汉字区内时删光标前一字（光标停在删除处），否则删末尾；光标在最前删正文
+                val relCursor = composingCursorOffset()
+                if (relCursor == 0) {
+                    sendKeyDownUp(KeyEvent.KEYCODE_DEL)
+                    return
+                }
+                val delIdx = if (relCursor < selectedPrefix.length) relCursor - 1
+                    else selectedPrefix.length - 1
+                selectedPrefix.deleteCharAt(delIdx)
+                if (delIdx < selectedPrefixSimp.length) {
+                    selectedPrefixSimp.deleteCharAt(delIdx)
                 }
                 sessionDirty = true
                 if (selectedPrefix.isEmpty()) {
@@ -1033,6 +1105,17 @@ class KeyboardService : InputMethodService() {
                     sessionDirty = false
                 }
                 syncComposingToEditor()
+                rememberComposingCursor(ComposingCursor.cursorAfterDelete(delIdx, composingTotal()))
+                if (editorCandStart >= 0 && hasComposing()) {
+                    val newPos = editorCandStart + delIdx
+                    try {
+                        currentInputConnection?.setSelection(newPos, newPos)
+                    } catch (_: Throwable) {
+                    }
+                    editorSelStart = newPos
+                    editorSelEnd = newPos
+                    editorCandEnd = editorCandStart + composingTotal()
+                }
                 updateT9SideBar()
                 updateCandidates()
                 if (panelMode == PanelMode.CANDIDATES) {
@@ -1070,8 +1153,8 @@ class KeyboardService : InputMethodService() {
     internal fun handleEnter() {
         cancelMultiTap(commit = true)
         if (hasComposing()) {
-            // 未选汉字时按回车：直接上屏拼音原文
-            commitTextAndClear(selectedPrefix.toString() + composing.toString(), trackPrediction = false)
+            // 空格/回车/标点统一：未选汉字时上屏拼音字母原文，已选一段时尾部取首选
+            commitUnselected()
             return
         }
         if (lastCommitted.isNotEmpty() || undoStack.isNotEmpty()) {
@@ -1417,7 +1500,7 @@ class KeyboardService : InputMethodService() {
             onSwipeUp = if (hint.isNotEmpty()) {
                 {
                     try {
-                        if (hasComposing()) commitPinyin()
+                        if (hasComposing()) commitUnselected()
                         commitSmartPunctOrText(hint)
                         if (shiftState == ShiftState.ONCE) {
                             shiftState = ShiftState.OFF
@@ -1442,7 +1525,7 @@ class KeyboardService : InputMethodService() {
             },
             onLongPressChosen = { chosen ->
                 try {
-                    if (hasComposing()) commitPinyin()
+                    if (hasComposing()) commitUnselected()
                     commitSmartPunctOrText(chosen)
                     if (shiftState == ShiftState.ONCE) {
                         shiftState = ShiftState.OFF
@@ -1571,8 +1654,8 @@ class KeyboardService : InputMethodService() {
         updateCandidates()
     }
 
-    // 语音输入逻辑已拆分至 VoiceInput.kt
-
+    // 语音输入逻辑已拆分至 VoiceInput.kt
+
     private fun punctKeyView(primary: String, alt: String, w: Int = 36): View {
         val btn = TextView(this).apply {
             text = primary
@@ -1592,13 +1675,13 @@ class KeyboardService : InputMethodService() {
             optionsProvider = { listOf(alt, primary) },
             onTap = {
                 cancelMultiTap(commit = true)
-                if (hasComposing()) commitPinyin()
+                if (hasComposing()) commitUnselected()
                 val out = if (primary == "。" && isAfterDigit()) "." else primary
                 commitTextAndClear(out, trackPrediction = false)
             },
             onLongPressChosen = { chosen ->
                 cancelMultiTap(commit = true)
-                if (hasComposing()) commitPinyin()
+                if (hasComposing()) commitUnselected()
                 commitTextAndClear(chosen, trackPrediction = false)
             }
         )
@@ -1650,7 +1733,7 @@ class KeyboardService : InputMethodService() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!hasComposing() && !voiceTriggered) {
+                    if (!voiceTriggered) {
                         if (!draggingCursor && abs(event.rawX - downRawX) >= triggerSlop) {
                             cancelSpaceVoice()
                             draggingCursor = true
@@ -1661,12 +1744,17 @@ class KeyboardService : InputMethodService() {
                         if (draggingCursor) {
                             var dx = event.rawX - lastCursorX
                             while (dx >= stepPx) {
-                                sendKeyDownUp(KeyEvent.KEYCODE_DPAD_RIGHT)
+                                // 组合态把光标夹在拼音区内移动，空闲态移动正文光标
+                                if (!hasComposing() || !moveComposingCursor(1)) {
+                                    sendKeyDownUp(KeyEvent.KEYCODE_DPAD_RIGHT)
+                                }
                                 lastCursorX += stepPx
                                 dx = event.rawX - lastCursorX
                             }
                             while (dx <= -stepPx) {
-                                sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
+                                if (!hasComposing() || !moveComposingCursor(-1)) {
+                                    sendKeyDownUp(KeyEvent.KEYCODE_DPAD_LEFT)
+                                }
                                 lastCursorX -= stepPx
                                 dx = event.rawX - lastCursorX
                             }
@@ -1721,8 +1809,8 @@ class KeyboardService : InputMethodService() {
         Toast.makeText(this, "已切换为${target.label}", Toast.LENGTH_SHORT).show()
     }
 
-    // 九宫格（T9）布局逻辑已拆分至 T9Layout.kt
-
+    // 九宫格（T9）布局逻辑已拆分至 T9Layout.kt
+
     /** 五笔画输入法 5列×4行 布局（对齐参考图，右下角「发送」跨两行）。 */
     private fun buildStrokeKeyboard() {
         val body = LinearLayout(this).apply {
@@ -1799,6 +1887,7 @@ class KeyboardService : InputMethodService() {
                 vibrate(this)
                 composing.append(code)
                 syncComposingToEditor()
+                rememberComposingCursor(composingTotal())
                 updateCandidates()
             }
         }
@@ -1843,11 +1932,11 @@ class KeyboardService : InputMethodService() {
             optionsProvider = { listOf("！", "？", "、") },
             defaultIndex = 1,
             onTap = {
-                if (hasComposing()) commitPinyin()
+                if (hasComposing()) commitUnselected()
                 commitTextAndClear("？", trackPrediction = false)
             },
             onLongPressChosen = { chosen ->
-                if (hasComposing()) commitPinyin()
+                if (hasComposing()) commitUnselected()
                 commitTextAndClear(chosen, trackPrediction = false)
             }
         )
@@ -2530,8 +2619,8 @@ class KeyboardService : InputMethodService() {
                         commitTextAndClear("$raw ", trackPrediction = false)
                         lastSpaceTapTime = System.currentTimeMillis()
                     } else {
-                        // 中文拼音模式下按空格：上屏首选汉字（按回车才上屏拼音原文）
-                        commitPinyin()
+                        // 中文拼音模式下按空格：未选汉字时上屏拼音字母原文，已选一段时取尾部首选
+                        commitUnselected()
                         lastSpaceTapTime = 0L
                     }
                 } else {
@@ -2565,20 +2654,18 @@ class KeyboardService : InputMethodService() {
                 if (isAsciiLetter && isEnglishComposingMode()) {
                     clearUndoStack()
                     val outCh = if (shiftState != ShiftState.OFF) ch.uppercaseChar() else ch.lowercaseChar()
-                    val total = selectedPrefix.length + composing.length
-                    val relCursor = composingCursorOffset()
-                    if (relCursor in selectedPrefix.length until total && editorCandStart >= 0) {
-                        val compIdx = relCursor - selectedPrefix.length
-                        composing.insert(compIdx, outCh)
+                    val total = composingTotal()
+                    val insertRel = ComposingCursor.insertPosition(
+                        composingCursorOffset(), selectedPrefix.length, total
+                    )
+                    if (insertRel < total) {
+                        composing.insert(insertRel - selectedPrefix.length, outCh)
                         syncComposingToEditor()
-                        val newPos = editorCandStart + relCursor + 1
-                        currentInputConnection?.setSelection(newPos, newPos)
-                        editorSelStart = newPos
-                        editorSelEnd = newPos
-                        editorCandEnd = editorCandStart + selectedPrefix.length + composing.length
+                        placeComposingCursor(insertRel + 1)
                     } else {
                         composing.append(outCh)
                         syncComposingToEditor()
+                        rememberComposingCursor(composingTotal())
                     }
                     updateCandidates()
                     if (shiftState == ShiftState.ONCE) {
@@ -2593,15 +2680,18 @@ class KeyboardService : InputMethodService() {
                         buildKeyboard()
                     }
                 } else if (englishMode || !isAsciiLetter) {
-                    if (hasComposing()) commitPinyin()
+                    // 标点/符号终止键：未选汉字时拼音字母直接上屏
+                    if (hasComposing()) commitUnselected()
                     commitSmartPunctOrText(label)
                 } else {
                     clearUndoStack()
                     val lower = ch.lowercaseChar()
-                    val total = selectedPrefix.length + composing.length
-                    val relCursor = composingCursorOffset()
-                    if (relCursor in selectedPrefix.length until total && editorCandStart >= 0) {
-                        val compIdx = relCursor - selectedPrefix.length
+                    val total = composingTotal()
+                    val insertRel = ComposingCursor.insertPosition(
+                        composingCursorOffset(), selectedPrefix.length, total
+                    )
+                    if (insertRel < total) {
+                        val compIdx = insertRel - selectedPrefix.length
                         composing.insert(compIdx, lower)
                         if (selectedPrefix.isEmpty() && !sessionDirty && compIdx <= sessionPinyin.length) {
                             sessionPinyin.insert(compIdx, lower)
@@ -2609,15 +2699,12 @@ class KeyboardService : InputMethodService() {
                             sessionDirty = true
                         }
                         syncComposingToEditor()
-                        val newPos = editorCandStart + relCursor + 1
-                        currentInputConnection?.setSelection(newPos, newPos)
-                        editorSelStart = newPos
-                        editorSelEnd = newPos
-                        editorCandEnd = editorCandStart + selectedPrefix.length + composing.length
+                        placeComposingCursor(insertRel + 1)
                     } else {
                         composing.append(lower)
                         if (!sessionDirty) sessionPinyin.append(lower)
                         syncComposingToEditor()
+                        rememberComposingCursor(composingTotal())
                     }
                     updateCandidates()
                 }
@@ -2650,6 +2737,7 @@ class KeyboardService : InputMethodService() {
         composing.clear()
         sessionPinyin.clear()
         sessionDirty = false
+        clearComposingCursor()
         t9LockedSyl = ""
         t9LockedSyls.clear()
         if (!preserveUndo) clearUndoStack()
@@ -2728,10 +2816,33 @@ class KeyboardService : InputMethodService() {
             selectedPrefixSimp.append(cand.text)
             composing.delete(0, consumed)
             t9LockedSyl = ""
+            // 分段选词后光标回到剩余拼音末尾，继续输入/编辑剩余部分
             syncComposingToEditor()
+            rememberComposingCursor(composingTotal())
             updateT9SideBar()
             updateCandidates()
         }
+    }
+
+    /**
+     * 终止键（空格/回车/标点）上屏：未选汉字时拼音字母直接上屏（双拼解码为全拼字母，
+     * 去分词符），不默认取首个中文候选；已选一段汉字时尾部取首选，其余模式同 commitPinyin。
+     */
+    internal fun commitUnselected() {
+        if (!hasComposing()) return
+        val isLetterPinyin = !t9Mode && !strokeMode && !isEnglishComposingMode()
+        if (!TerminatorCommit.commitRaw(isLetterPinyin, selectedPrefix.length, composing.length)) {
+            commitPinyin()
+            return
+        }
+        val raw = if (shuangpinScheme != ShuangpinScheme.NONE) {
+            val decoded = engine.decodeShuangpin(shuangpinScheme, composing.toString())
+                .replace("'", "")
+            decoded.ifEmpty { composing.toString() }
+        } else {
+            composing.toString()
+        }
+        commitTextAndClear(raw, trackPrediction = false)
     }
 
     internal fun commitPinyin() {
@@ -2810,11 +2921,11 @@ class KeyboardService : InputMethodService() {
         commitTextAndClear(finalText, trackPrediction = true, predictionKey = finalSimp)
     }
 
-    internal val candButtonPool = ArrayDeque<Button>(32)
-    internal val candButtonTag = Any()
-
-    // 候选栏渲染逻辑已拆分至 CandidateBar.kt
-
+    internal val candButtonPool = ArrayDeque<Button>(32)
+    internal val candButtonTag = Any()
+
+    // 候选栏渲染逻辑已拆分至 CandidateBar.kt
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         stopVoiceRecognition()
@@ -2831,6 +2942,7 @@ class KeyboardService : InputMethodService() {
         selectedPrefixSimp.clear()
         sessionPinyin.clear()
         sessionDirty = false
+        clearComposingCursor()
         t9LockedSyl = ""
         lastCommitted = ""
         if (!restarting) {
@@ -2978,6 +3090,13 @@ class KeyboardService : InputMethodService() {
         editorSelEnd = newSelEnd
         editorCandStart = candidatesStart
         editorCandEnd = candidatesEnd
+        // 用户点按/方向键把光标移入组合区时，记住相对偏移供下一次插入/退格定位
+        val total = composingTotal()
+        if (total > 0 && candidatesStart >= 0 && candidatesEnd - candidatesStart == total &&
+            newSelStart == newSelEnd && newSelStart in candidatesStart..candidatesEnd
+        ) {
+            composingCursorRel = newSelStart - candidatesStart
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -3019,6 +3138,7 @@ class KeyboardService : InputMethodService() {
             selectedPrefixSimp.clear()
             sessionPinyin.clear()
             sessionDirty = false
+            clearComposingCursor()
             t9LockedSyl = ""
             updateT9SideBar()
             updateCandidates()
@@ -3041,6 +3161,7 @@ class KeyboardService : InputMethodService() {
         selectedPrefixSimp.clear()
         sessionPinyin.clear()
         sessionDirty = false
+        clearComposingCursor()
         t9LockedSyl = ""
         lastCommitted = ""
         updateT9SideBar()
