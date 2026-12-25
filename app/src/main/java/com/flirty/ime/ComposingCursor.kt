@@ -26,13 +26,46 @@ internal object ComposingCursor {
         if (candStart < 0 || candEnd - candStart != total) return true
         return !(selStart == selEnd && selStart in candStart..candEnd)
     }
+
+    /**
+     * 结合本端刚同步组合串的宽限期判断 onUpdateSelection 是否应清空已记录光标：
+     * - 宽限期内收到旧跨度（candEnd - candStart != total）且选区仍在旧候选区内，属于前一次按键的异步滞后回调，忽略而非跳回末尾；
+     * - 组合串已空、无候选区、或选区明确离开候选区时，立刻失效。
+     */
+    fun shouldForgetOnUpdate(
+        rel: Int,
+        total: Int,
+        candStart: Int,
+        candEnd: Int,
+        selStart: Int,
+        selEnd: Int,
+        withinLocalSyncWindow: Boolean
+    ): Boolean {
+        if (rel < 0) return false
+        if (total <= 0) return true
+        if (candStart < 0 || candEnd < candStart) return true
+        val selInsideCand = (selStart == selEnd && selStart in candStart..candEnd)
+        if (!selInsideCand) return true
+        if (candEnd - candStart != total) return !withinLocalSyncWindow
+        return false
+    }
+
+    /** 检查在拼音串 compIdx 处插入分词符 ' 是否合法（禁止开头、连续 '' 或空串）。 */
+    fun canInsertApostrophe(composing: CharSequence, compIdx: Int): Boolean {
+        if (composing.length < 2) return false
+        if (compIdx <= 0 || compIdx > composing.length) return false
+        if (composing[compIdx - 1] == '\'') return false
+        if (compIdx < composing.length && composing[compIdx] == '\'') return false
+        return true
+    }
 }
 
 /**
  * 空格 / 标点 / 回车等终止键的上屏决策（方案 A）：
- * - 回车（isEnter = true）：26 键拼音未选汉字时直接上屏拼音字母原文；
- * - 空格 / 标点（isEnter = false）：有中文候选时选第一个中文候选，无中文候选时直接上屏拼音字母原文；
- * - 已选过分段汉字（selectedPrefixLength > 0）或 T9/笔画/英文模式走首选候选（commitPinyin）。
+ * - 回车（isEnter = true）：26 键拼音组合时直接上屏（已选前缀 + 拼音字母原文）；
+ * - 空格 / 标点（isEnter = false）：有中文/快捷短语/日期时间/精确英文候选时走首选（commitPinyin），
+ *   无有效候选且未选前缀时直接上屏拼音字母原文；
+ * - T9/笔画/英文模式走首选候选（commitPinyin）。
  */
 internal object TerminatorCommit {
     fun commitRaw(
@@ -42,7 +75,9 @@ internal object TerminatorCommit {
         hasChineseCandidate: Boolean = false,
         isEnter: Boolean = false
     ): Boolean {
-        if (!isLetterPinyin || composingLength <= 0 || selectedPrefixLength > 0) return false
-        return isEnter || !hasChineseCandidate
+        if (!isLetterPinyin || composingLength <= 0) return false
+        if (isEnter) return true
+        if (selectedPrefixLength > 0) return false
+        return !hasChineseCandidate
     }
 }

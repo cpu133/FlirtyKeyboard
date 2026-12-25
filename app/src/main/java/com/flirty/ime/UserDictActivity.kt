@@ -447,8 +447,8 @@ class UserDictActivity : Activity() {
                 .setView(box)
                 .setPositiveButton("保存") { _, _ ->
                     val word = enInput.text.toString().trim()
-                    if (word.length !in 2..32 || !word.any { it in 'a'..'z' || it in 'A'..'Z' }) {
-                        Toast.makeText(this, "请输入 2–32 位有效英文词条", Toast.LENGTH_SHORT).show()
+                    if (!EnglishDict.isValidUserWord(word)) {
+                        Toast.makeText(this, "请输入 2–32 位有效英文词条（仅字母、'、-）", Toast.LENGTH_SHORT).show()
                         return@setPositiveButton
                     }
                     EnglishDict.recordWord(this, word)
@@ -511,7 +511,7 @@ class UserDictActivity : Activity() {
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         val prefs = getSharedPreferences(AiClient.PREFS_NAME, MODE_PRIVATE)
-        val dictKeys = listOf("user_freq_json", "user_bigrams_json", "user_trigrams_json", "en_user_words_json")
+        val dictKeys = listOf("user_freq_json", "user_bigrams_json", "user_trigrams_json", EnglishDict.PREF_USER_EN)
         when (requestCode) {
             REQ_EXPORT_DICT -> {
                 try {
@@ -537,7 +537,7 @@ class UserDictActivity : Activity() {
                     val ed = prefs.edit()
                     for (k in dictKeys) {
                         val v = obj.optString(k, "")
-                        if (v.isNotBlank()) {
+                        if (v.isNotBlank() && isValidJsonObject(v)) {
                             ed.putString(k, v)
                             count++
                         }
@@ -556,6 +556,13 @@ class UserDictActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun isValidJsonObject(raw: String): Boolean = try {
+        JSONObject(raw)
+        true
+    } catch (_: Throwable) {
+        false
     }
 
     private fun dp(v: Int) = (resources.displayMetrics.density * v).toInt()

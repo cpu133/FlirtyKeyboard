@@ -40,10 +40,24 @@ internal fun KeyboardService.handleT9DigitTap(digit: Char, letters: String) {
             commitTextAndClear("，", trackPrediction = false)
             return
         }
-        composing.append(digit)
-        sessionPinyin.append(digit)
-        syncComposingToEditor()
-        rememberComposingCursor(composingTotal())
+        val total = composingTotal()
+        val insertRel = ComposingCursor.insertPosition(composingCursorOffset(), selectedPrefix.length, total)
+        if (insertRel < total) {
+            val compIdx = insertRel - selectedPrefix.length
+            composing.insert(compIdx, digit)
+            if (selectedPrefix.isEmpty() && !sessionDirty && compIdx <= sessionPinyin.length) {
+                sessionPinyin.insert(compIdx, digit)
+            } else {
+                sessionDirty = true
+            }
+            reconcileT9Lock()
+            syncComposingAndPlaceCursor(insertRel + 1)
+        } else {
+            composing.append(digit)
+            if (!sessionDirty) sessionPinyin.append(digit)
+            syncComposingToEditor()
+            rememberComposingCursor(composingTotal())
+        }
         updateT9SideBar()
         updateCandidates()
         return
@@ -140,6 +154,22 @@ internal fun KeyboardService.t9KeyView(digit: Char, letters: String): View {
     return container
 }
 
+/** 逐级校验 T9 已锁定音节，弹出超出当前数字长度或不再匹配首段数字的锁。 */
+internal fun KeyboardService.reconcileT9Lock() {
+    if (t9LockedSyls.isEmpty() && t9LockedSyl.isEmpty()) return
+    while (t9LockedSyls.isNotEmpty()) {
+        val joined = t9LockedSyls.joinToString("")
+        if (joined.length <= composing.length &&
+            engine.pinyinToT9(joined) == composing.substring(0, joined.length)
+        ) {
+            t9LockedSyl = joined
+            return
+        }
+        t9LockedSyls.removeAt(t9LockedSyls.lastIndex)
+    }
+    t9LockedSyl = ""
+}
+
 internal fun KeyboardService.updateT9SideBar() {
     t9ClearOrBangBtn?.text = when {
         hasComposing() -> "重输"
@@ -180,10 +210,7 @@ internal fun KeyboardService.updateT9SideBar() {
     }
 
     // 输入 T9 数字时，左侧栏动态切换为匹配的拼音音节筛选列表（支持 1–2 个连续音节锁定）
-    while (t9LockedSyls.isNotEmpty() && t9LockedSyl.length > composing.length) {
-        t9LockedSyls.removeAt(t9LockedSyls.lastIndex)
-        t9LockedSyl = t9LockedSyls.joinToString("")
-    }
+    reconcileT9Lock()
     val col = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
     }
@@ -354,7 +381,7 @@ internal fun KeyboardService.buildT9MainRows() {
                         lastShiftTapTime = now
                         KeyboardService.ShiftState.ONCE
                     }
-                    KeyboardService.ShiftState.ONCE -> if (now - lastShiftTapTime <= 350L) KeyboardService.ShiftState.LOCKED else KeyboardService.ShiftState.OFF
+                    KeyboardService.ShiftState.ONCE -> if (now - lastShiftTapTime <= 600L) KeyboardService.ShiftState.LOCKED else KeyboardService.ShiftState.OFF
                     KeyboardService.ShiftState.LOCKED -> KeyboardService.ShiftState.OFF
                 }
                 buildKeyboard()

@@ -250,4 +250,33 @@ class PinyinCoreTest {
         assertTrue("words.txt missing bingli key", line != null)
         assertTrue("bingli missing 病例", line!!.contains("病例"))
     }
+
+    @Test
+    fun t9SentenceSupportsTwoSyllableLockNotInWordDict() {
+        val c = PinyinCore(
+            dict + mapOf(
+                "mi" to "米密迷",
+                "chi" to "吃持池",
+                "bai" to "白百拜",
+                "fan" to "饭反翻"
+            )
+        )
+        val digits = c.pinyinToT9("nichifan") // 64244326
+        val syllables = mapOf(
+            "64" to listOf("mi", "ni"),
+            "244" to listOf("bai", "chi"),
+            "326" to listOf("fan")
+        )
+        // 词库中无 "nichi" 整词，仅有后半 "chifan"；锁 2 音节 "nichi" 后整句 DP 仍应拼出「你吃饭」
+        val t9Words = mapOf(
+            c.pinyinToT9("chifan") to listOf("chifan" to WordEntry("吃饭", 12000)),
+            c.pinyinToT9("baifan") to listOf("baifan" to WordEntry("白饭", 13000))
+        )
+        val bestNiChi = c.buildBestT9Sentence(digits, "nichi", syllables, t9Words, fuzzyEnabled = false, rules = emptySet())
+        assertEquals("你吃饭", bestNiChi)
+
+        // 改锁 "michi" 时必须尊重新锁
+        val bestMiChi = c.buildBestT9Sentence(digits, "michi", syllables, t9Words, fuzzyEnabled = false, rules = emptySet())
+        assertEquals("米吃饭", bestMiChi)
+    }
 }

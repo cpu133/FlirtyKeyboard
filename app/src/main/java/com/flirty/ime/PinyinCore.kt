@@ -534,6 +534,11 @@ class PinyinCore(
         val dpText = arrayOfNulls<String>(n + 1)
         dpScore[0] = 0.0
         dpText[0] = ""
+        fun matchesLockAt(pos: Int, py: String): Boolean {
+            if (lock.isEmpty() || pos >= lock.length) return true
+            val overlap = minOf(py.length, lock.length - pos)
+            return py.regionMatches(0, lock, pos, overlap)
+        }
         for (i in 0 until n) {
             val baseText = dpText[i] ?: continue
             val baseScore = dpScore[i]
@@ -543,7 +548,7 @@ class PinyinCore(
                 val pairs = t9Words[sub] ?: continue
                 var tried = 0
                 for ((py, entry) in pairs) {
-                    if (i == 0 && lock.isNotEmpty() && !py.startsWith(lock)) continue
+                    if (!matchesLockAt(i, py)) continue
                     val bg = if (baseText.isNotEmpty()) bigramScore(baseText.last(), entry.word[0]) * 0.15 else 0.0
                     val candScore = baseScore + wordScore(py, entry) + bg
                     if (candScore > dpScore[i + len]) {
@@ -560,7 +565,7 @@ class PinyinCore(
                 val syls = syllablesByCode[sub] ?: continue
                 var sylTried = 0
                 for (syl in syls) {
-                    if (i == 0 && lock.isNotEmpty() && !syl.startsWith(lock)) continue
+                    if (!matchesLockAt(i, syl)) continue
                     val chars = lookupSyllableChars(syl, fuzzyEnabled, rules) ?: continue
                     for (idx in chars.indices.take(2)) {
                         val ch = chars[idx]

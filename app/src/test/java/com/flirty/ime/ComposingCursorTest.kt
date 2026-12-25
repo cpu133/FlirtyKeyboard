@@ -77,4 +77,64 @@ class ComposingCursorTest {
         // 组合区已空：任何记录都应失效
         assertTrue(ComposingCursor.shouldForget(0, 0, -1, -1, 0, 0))
     }
+
+    @Test
+    fun terminatorEnterCommitsRawEvenWithSelectedPrefix() {
+        // 已选前缀后按回车，仍可直接上屏「前缀 + 尾部原文」
+        assertTrue(
+            TerminatorCommit.commitRaw(
+                isLetterPinyin = true, selectedPrefixLength = 2, composingLength = 4,
+                hasChineseCandidate = true, isEnter = true
+            )
+        )
+        // 已选前缀后按空格/标点仍走尾部首选
+        assertFalse(
+            TerminatorCommit.commitRaw(
+                isLetterPinyin = true, selectedPrefixLength = 2, composingLength = 4,
+                hasChineseCandidate = false, isEnter = false
+            )
+        )
+    }
+
+    @Test
+    fun shouldForgetOnUpdateIgnoresStaleCallbackWithinSyncWindow() {
+        // 快打/连删宽限期内收到旧跨度异步回调（选区仍在旧候选区内）：忽略，不跳回末尾
+        assertFalse(
+            ComposingCursor.shouldForgetOnUpdate(
+                rel = 4, total = 7, candStart = 0, candEnd = 6,
+                selStart = 3, selEnd = 3, withinLocalSyncWindow = true
+            )
+        )
+        // 超过本地同步宽限期的跨度不符：按失效处理
+        assertTrue(
+            ComposingCursor.shouldForgetOnUpdate(
+                rel = 4, total = 7, candStart = 0, candEnd = 6,
+                selStart = 3, selEnd = 3, withinLocalSyncWindow = false
+            )
+        )
+        // 即使在宽限期内，选区移出候选区或候选区消失也应立刻失效
+        assertTrue(
+            ComposingCursor.shouldForgetOnUpdate(
+                rel = 4, total = 7, candStart = 0, candEnd = 6,
+                selStart = 10, selEnd = 10, withinLocalSyncWindow = true
+            )
+        )
+        assertTrue(
+            ComposingCursor.shouldForgetOnUpdate(
+                rel = 2, total = 5, candStart = -1, candEnd = -1,
+                selStart = 2, selEnd = 2, withinLocalSyncWindow = true
+            )
+        )
+    }
+
+    @Test
+    fun canInsertApostropheRejectsLeadingAndDuplicate() {
+        assertFalse(ComposingCursor.canInsertApostrophe("a", 1))
+        assertFalse(ComposingCursor.canInsertApostrophe("xian", 0))
+        assertTrue(ComposingCursor.canInsertApostrophe("xian", 2))
+        assertTrue(ComposingCursor.canInsertApostrophe("xian", 4))
+        assertFalse(ComposingCursor.canInsertApostrophe("xi'an", 2))
+        assertFalse(ComposingCursor.canInsertApostrophe("xi'an", 3))
+        assertTrue(ComposingCursor.canInsertApostrophe("xi'an", 4))
+    }
 }

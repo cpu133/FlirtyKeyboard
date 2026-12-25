@@ -116,13 +116,9 @@ internal fun KeyboardService.buildEditPanel(panelHeight: Int): View {
         orientation = LinearLayout.HORIZONTAL
         layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
     }
-    row2.addView(editBtn("←", isAccent = true) {
-        if (!moveComposingCursor(-1)) sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT)
-    })
+    row2.addView(editBtn("←", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_LEFT) })
     row2.addView(editBtn("↓", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_DOWN) })
-    row2.addView(editBtn("→", isAccent = true) {
-        if (!moveComposingCursor(1)) sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT)
-    })
+    row2.addView(editBtn("→", isAccent = true) { sendNavKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
     row2.addView(editBtn("复制") {
         val ic = currentInputConnection
         val selected = ic?.getSelectedText(0)
@@ -223,8 +219,10 @@ internal fun KeyboardService.buildExpandedCandidatesPanel(panelHeight: Int): Vie
             moveComposingCursor(delta)
         }
     }
-    header.addView(navBtn("◀", -1))
-    header.addView(navBtn("▶", 1))
+    if (!strokeMode) {
+        header.addView(navBtn("◀", -1))
+        header.addView(navBtn("▶", 1))
+    }
     header.addView(backspaceButton().apply {
         layoutParams = LinearLayout.LayoutParams(dp(56), dp(34))
     })

@@ -89,4 +89,30 @@ class ShuangpinAndTradTest {
         assertTrue("morning" in EnglishDict.nextWordPredictions("Good"))
         assertTrue(EnglishDict.nextWordPredictions("").isEmpty())
     }
+
+    @Test
+    fun englishDictValidUserWordAndPrefKey() {
+        assertEquals("user_en_words_json", EnglishDict.PREF_USER_EN)
+        assertTrue(EnglishDict.isValidUserWord("Antigravity"))
+        assertTrue(EnglishDict.isValidUserWord("don't"))
+        assertTrue(EnglishDict.isValidUserWord("e-mail"))
+        assertFalse(EnglishDict.isValidUserWord("a"))
+        assertFalse(EnglishDict.isValidUserWord("GPT4"))
+        assertFalse(EnglishDict.isValidUserWord("hello world"))
+        assertFalse(EnglishDict.isValidUserWord("---"))
+        assertFalse(EnglishDict.isValidUserWord("foo_bar"))
+    }
+
+    @Test
+    fun aiSparkleAndMicDrawablesHaveNoUtf8Bom() {
+        for (path in listOf("src/main/res/drawable/ic_ai_sparkle.xml", "src/main/res/drawable/ic_mic.xml")) {
+            val f = File(path)
+            assertTrue("$path should exist at ${f.absolutePath}", f.exists())
+            val bytes = f.readBytes()
+            assertTrue(bytes.size >= 5)
+            val hasBom = (bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte())
+            assertFalse("$path must not start with UTF-8 BOM", hasBom)
+            assertTrue(String(bytes, 0, 5, Charsets.UTF_8) == "<?xml")
+        }
+    }
 }

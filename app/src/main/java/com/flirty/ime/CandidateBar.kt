@@ -16,25 +16,38 @@ import android.widget.Toast
  * 负责空闲态快捷栏、组合态候选渲染、候选 Button 复用池与中英混输展示。
  */
 
-internal fun KeyboardService.updateCandidates() {
+internal fun KeyboardService.activePredictionWords(): List<String> {
+    if (hasComposing() || panelMode != PanelMode.KEYBOARD || lastCommitted.isEmpty()) return emptyList()
+    return if (englishMode) {
+        EnglishDict.nextWordPredictions(lastCommitted, limit = 4)
+    } else {
+        engine.nextWordPredictions(lastCommitted, prevWord = prevCommitted, limit = 5)
+    }
+}
+
+internal fun KeyboardService.refreshPinyinStrip() {
     if (!isCandidateBarReady()) return
-    updateTopBarButtons()
     // 拼音组合行（候选栏上方独立行）：左对齐紧凑预览，点按切换大字编辑态并显示光标｜；
-    // 右侧仅在 26 键拼音长度 >= 2 且末尾非 ' 时展示分词符 '，候选栏 100% 留给候选词
+    // 双拼在编辑态展示原始键串以保证下标 1:1 对齐，非编辑态展示解码全拼
     val showPinyin = hasComposing() && !strokeMode && !isEnglishComposingMode()
     pinyinRow.visibility = if (showPinyin) View.VISIBLE else View.GONE
     pinyinDivider.visibility = if (showPinyin) View.VISIBLE else View.GONE
     if (showPinyin) {
         val pyDisp = if (t9Mode && !englishMode && t9LockedSyl.isNotEmpty()) {
             selectedPrefix.toString() + t9LockedSyl + composing.toString().drop(t9LockedSyl.length.coerceAtMost(composing.length))
-        } else if (!t9Mode && !englishMode && shuangpinScheme != ShuangpinScheme.NONE && composing.isNotEmpty()) {
+        } else if (!pinyinEditing && !t9Mode && !englishMode && shuangpinScheme != ShuangpinScheme.NONE && composing.isNotEmpty()) {
             selectedPrefix.toString() + engine.decodeShuangpin(shuangpinScheme, composing.toString())
         } else {
             selectedPrefix.toString() + composing.toString()
         }
-        pinyinRow.layoutParams.height = dp(if (pinyinEditing) 34 else 24)
+        val targetHeight = dp(if (pinyinEditing) 34 else 24)
+        if (pinyinRow.layoutParams.height != targetHeight) {
+            pinyinRow.layoutParams.height = targetHeight
+            pinyinRow.requestLayout()
+        }
         pinyinDivider.setBackgroundColor(palette.funcBg)
         pinyinHideBtn.setTextColor(palette.textHint)
+        pinyinLine.ellipsize = if (pinyinEditing) android.text.TextUtils.TruncateAt.END else android.text.TextUtils.TruncateAt.START
         if (pinyinEditing) {
             val rel = composingCursorOffset().coerceIn(0, pyDisp.length)
             pinyinLine.text = pyDisp.substring(0, rel) + "｜" + pyDisp.substring(rel)
@@ -45,13 +58,23 @@ internal fun KeyboardService.updateCandidates() {
             pinyinLine.textSize = 12f
             pinyinLine.setTextColor(palette.textHint)
         }
-        // 分词符 ' 仅在进入拼音编辑态且 26 键拼音长度 >= 2 时露出，平时隐藏不打扰
-        val showSep = pinyinEditing && !t9Mode && !englishMode && composing.length >= 2 && !composing.endsWith('\'')
+        // 分词符 ' 仅在进入拼音编辑态、26 键且光标处可合法插分词符时露出
+        val insertRel = ComposingCursor.insertPosition(composingCursorOffset(), selectedPrefix.length, composingTotal())
+        val compIdx = insertRel - selectedPrefix.length
+        val showSep = pinyinEditing && !t9Mode && !englishMode &&
+            ComposingCursor.canInsertApostrophe(composing, compIdx)
         pinyinSepBtn.visibility = if (showSep) View.VISIBLE else View.GONE
         pinyinSepBtn.setTextColor(palette.textGold)
     } else {
         pinyinEditing = false
     }
+}
+
+internal fun KeyboardService.updateCandidates() {
+    if (!isCandidateBarReady()) return
+    val activePredWords = activePredictionWords()
+    updateTopBarButtons(hasActivePredictions = activePredWords.isNotEmpty())
+    refreshPinyinStrip()
     // 回收普通候选按钮到复用池（不回收特殊按钮如 FLIRT 面板的退格键），避免每键 new Button
     while (candidateBar.childCount > 0) {
         val v = candidateBar.getChildAt(0)
@@ -125,7 +148,7 @@ internal fun KeyboardService.updateCandidates() {
         val hintText = when (panelMode) {
             PanelMode.FLIRT -> null
             PanelMode.EMOJI -> "😊 表情与颜文字：点选上屏"
-            PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「撩」回话"
+            PanelMode.CLIPBOARD -> "📋 剪贴板历史：点文本粘贴，点「AI」回话"
             PanelMode.EDIT -> "✂️ 编辑模式：方向键移光标，点「选择」框选"
             PanelMode.VOICE -> "🎤 语音输入：说完点击「完成上屏」"
             PanelMode.CANDIDATES -> null
@@ -170,11 +193,9 @@ internal fun KeyboardService.updateCandidates() {
             )
         }
 
-        // 联想态：只显示联想词，末尾 ✕ 关闭联想
-        if (lastCommitted.isNotEmpty()) {
-            val predWords = if (englishMode) EnglishDict.nextWordPredictions(lastCommitted, limit = 4)
-                else engine.nextWordPredictions(lastCommitted, prevWord = prevCommitted, limit = 5)
-            for (p in predWords) {
+        // 联想态：仅当确实存在联想词时才进入纯联想条，末尾 ✕ 关闭联想；无联想词时回落正常空闲栏
+        if (activePredWords.isNotEmpty()) {
+            for (p in activePredWords) {
                 val displayP = if (englishMode) p else maybeTraditional(p)
                 candidateBar.addView(
                     candButton(displayP, textColor = palette.textPrimary) {

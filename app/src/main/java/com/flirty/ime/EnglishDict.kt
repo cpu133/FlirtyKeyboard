@@ -8,7 +8,7 @@ import org.json.JSONObject
  */
 object EnglishDict {
 
-    private const val PREF_USER_EN = "user_en_words_json"
+    internal const val PREF_USER_EN = "user_en_words_json"
     private const val MAX_USER_WORDS = 300
     private val userWords = HashMap<String, Pair<String, Int>>() // lower -> (displayForm, freq)
 
@@ -101,12 +101,18 @@ object EnglishDict {
         }
     }
 
+    /** 校验英文自学习词条合法性（2~32 字符，仅字母/撇号/连字符，且至少含 1 个字母）。 */
+    fun isValidUserWord(rawWord: String): Boolean {
+        val clean = rawWord.trim()
+        if (clean.length !in 2..32) return false
+        if (!clean.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' || it == '-' }) return false
+        return clean.any { it in 'a'..'z' || it in 'A'..'Z' }
+    }
+
     /** 记录用户输入过的英文词（长度 2~32，纯字母或含撇号/连字符），越打越靠前。 */
     fun recordWord(ctx: Context, rawWord: String) {
         val clean = rawWord.trim()
-        if (clean.length !in 2..32) return
-        if (!clean.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' || it == '-' }) return
-        if (!clean.any { it in 'a'..'z' || it in 'A'..'Z' }) return
+        if (!isValidUserWord(clean)) return
         val lower = clean.lowercase()
         val snapshot = synchronized(userWords) {
             val prev = userWords[lower]

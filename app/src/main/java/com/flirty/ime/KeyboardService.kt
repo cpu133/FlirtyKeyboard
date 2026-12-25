@@ -165,6 +165,8 @@ class KeyboardService : InputMethodService() {
     private var editorCandEnd: Int = -1
     /** 组合串内光标相对偏移（0..selectedPrefix+composing）；-1 表示未知，退回编辑器上报/末尾。 */
     private var composingCursorRel: Int = -1
+    /** 最近一次本端调用 setComposingText 的时间戳（uptimeMillis），用于忽略滞后异步回调导致的误清空。 */
+    private var lastComposingSyncAtMs: Long = 0L
 
     private val pairedPunct: Map<String, String> = mapOf(
         "（" to "（）",
@@ -195,7 +197,6 @@ class KeyboardService : InputMethodService() {
     private var flirtTopBtn: Button? = null
     private var emojiTopBtn: Button? = null
     private var clipTopBtn: Button? = null
-    private var voiceTopBtn: Button? = null
     private var expandCandBtn: Button? = null
     private var expandDivider: View? = null
     private var hideTopBtn: Button? = null
@@ -602,15 +603,6 @@ class KeyboardService : InputMethodService() {
         clipTopBtn = clipBtn
         topRow.addView(clipBtn)
 
-        val voiceBtn = topBarButton("🎤", w = 38, textSp = 15f) {
-            if (panelMode == PanelMode.VOICE) {
-                switchPanel(PanelMode.KEYBOARD)
-            } else {
-                startVoiceInput()
-            }
-        }
-        voiceTopBtn = voiceBtn
-
         val csParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         topRow.addView(candidateScroll, csParams)
 
@@ -670,6 +662,9 @@ class KeyboardService : InputMethodService() {
         pinyinLine = TextView(this).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             includeFontPadding = false
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.START
             textSize = 12f
             setTextColor(palette.textHint)
             setPadding(dp(10), 0, dp(6), 0)
@@ -680,8 +675,13 @@ class KeyboardService : InputMethodService() {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                         val total = composingTotal()
                         if (total <= 0) return@setOnTouchListener false
+                        val enteringShuangpinEdit = !pinyinEditing && !t9Mode && !englishMode &&
+                            shuangpinScheme != ShuangpinScheme.NONE
                         val lay = tv.layout
-                        val targetRel = if (lay != null) {
+                        val targetRel = if (enteringShuangpinEdit) {
+                            // 双拼首次点按时当前展示的是解码全拼，长度与原始键串不同；先切到原始键串末尾再精确定位
+                            total
+                        } else if (lay != null) {
                             val xInText = (ev.x - tv.totalPaddingLeft).coerceAtLeast(0f)
                             val rawOff = lay.getOffsetForHorizontal(0, xInText)
                             val pipeIdx = tv.text.indexOf('｜')
@@ -695,7 +695,7 @@ class KeyboardService : InputMethodService() {
                         pinyinEditing = true
                         if (needRefresh) {
                             placeComposingCursor(targetRel)
-                            updateCandidates()
+                            refreshPinyinStrip()
                         }
                         true
                     }
@@ -718,8 +718,9 @@ class KeyboardService : InputMethodService() {
                 vibrate(this)
                 val total = composingTotal()
                 val insertRel = ComposingCursor.insertPosition(composingCursorOffset(), selectedPrefix.length, total)
+                val compIdx = insertRel - selectedPrefix.length
+                if (!ComposingCursor.canInsertApostrophe(composing, compIdx)) return@setOnClickListener
                 if (insertRel < total) {
-                    val compIdx = insertRel - selectedPrefix.length
                     composing.insert(compIdx, '\'')
                     if (selectedPrefix.isEmpty() && !sessionDirty && compIdx <= sessionPinyin.length) {
                         sessionPinyin.insert(compIdx, '\'')
@@ -1187,7 +1188,7 @@ class KeyboardService : InputMethodService() {
     }
 
     /** 原子化同步组合文本并把光标定位到相对偏移 targetRel（防止 setComposingText 把光标重置到末尾）。 */
-    private fun syncComposingAndPlaceCursor(targetRel: Int) {
+    internal fun syncComposingAndPlaceCursor(targetRel: Int) {
         val ic = currentInputConnection
         val total = composingTotal()
         val clamped = ComposingCursor.clamp(targetRel, total)
@@ -1221,6 +1222,7 @@ class KeyboardService : InputMethodService() {
         val newRel = ComposingCursor.move(composingCursorOffset(), delta, total)
         if (editorCandStart >= 0 && editorCandEnd - editorCandStart == total) {
             placeComposingCursor(newRel)
+            if (pinyinEditing) refreshPinyinStrip()
             return true
         }
         // 编辑器尚未回报候选区：只发方向键让编辑器移动，相对偏移等 onUpdateSelection 回报后再记，
@@ -1260,7 +1262,9 @@ class KeyboardService : InputMethodService() {
                         sessionDirty = true
                     }
                 }
-                if (t9LockedSyl.isNotEmpty() && composing.length < t9LockedSyl.length) {
+                if (t9Mode && !englishMode) {
+                    reconcileT9Lock()
+                } else if (t9LockedSyl.isNotEmpty() && composing.length < t9LockedSyl.length) {
                     t9LockedSyl = ""
                 }
                 // 原子同步组合串并将光标停留在删除处（删除前一字）以便连续退格
@@ -1715,12 +1719,12 @@ class KeyboardService : InputMethodService() {
         return container
     }
 
-    internal fun updateTopBarButtons() {
-        // 组合态与联想态都隐藏顶栏图标，候选栏整行让给候选词
-        val showToolIcons = !hasComposing() && lastCommitted.isEmpty()
+    internal fun updateTopBarButtons(hasActivePredictions: Boolean = activePredictionWords().isNotEmpty()) {
+        // 组合态与有效联想态隐藏顶栏图标，候选栏整行让给候选词；无联想词时保留顶栏图标
+        val showToolIcons = !hasComposing() && !hasActivePredictions
         flirtTopBtn?.apply {
-            // 打字选词态隐藏 AI 按钮，让候选栏从最左侧贴边展示；空闲态或 AI 面板打开时展示
-            visibility = if (showToolIcons || panelMode == PanelMode.FLIRT) View.VISIBLE else View.GONE
+            // 非组合态（含空闲与联想态）及 AI 面板打开时保持 AI 按钮可见，兼顾一键唤起与未读角标；仅打字组合态隐藏
+            visibility = if (!hasComposing() || panelMode == PanelMode.FLIRT) View.VISIBLE else View.GONE
             text = when {
                 panelMode == PanelMode.FLIRT -> "✕"
                 ScreenReplyBus.busy -> "⏳"
@@ -1748,14 +1752,6 @@ class KeyboardService : InputMethodService() {
         clipTopBtn?.apply {
             visibility = if (showToolIcons) View.VISIBLE else View.GONE
             background = if (panelMode == PanelMode.CLIPBOARD) {
-                makeKeyBg(palette.activeBg, palette.activePressed)
-            } else {
-                makeKeyBg(palette.funcBg, palette.funcPressed)
-            }
-        }
-        voiceTopBtn?.apply {
-            visibility = if (showToolIcons) View.VISIBLE else View.GONE
-            background = if (panelMode == PanelMode.VOICE) {
                 makeKeyBg(palette.activeBg, palette.activePressed)
             } else {
                 makeKeyBg(palette.funcBg, palette.funcPressed)
@@ -1875,19 +1871,44 @@ class KeyboardService : InputMethodService() {
         return btn
     }
 
+    /** 构建空格键右下角极简浅灰单色麦克风角标（随主题色着色，不抢主文字居中视觉）。 */
+    private fun micCornerBadge(sizeDp: Int = 12): android.widget.ImageView =
+        android.widget.ImageView(this).apply {
+            val icon = getDrawable(R.drawable.ic_mic)?.mutate()?.apply {
+                setTint(palette.textHint)
+            }
+            setImageDrawable(icon)
+            alpha = 0.72f
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            visibility = if (isPasswordField) View.GONE else View.VISIBLE
+            layoutParams = FrameLayout.LayoutParams(
+                dp(sizeDp),
+                dp(sizeDp),
+                Gravity.END or Gravity.BOTTOM
+            ).apply {
+                setMargins(0, 0, dp(5), dp(4))
+            }
+        }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun spaceKeyView(): View {
-        val btn = TextView(this).apply {
-            text = "🎤空格"
-            textSize = 13f
-            setTextColor(palette.textPrimary)
-            gravity = Gravity.CENTER
-            includeFontPadding = false
+        val container = FrameLayout(this).apply {
             background = makeKeyBg(palette.keyBg, palette.keyPressed)
             layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
                 setMargins(dp(3), dp(3), dp(3), dp(3))
             }
         }
+        val labelTv = TextView(this).apply {
+            text = "空格"
+            textSize = 14f
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = FrameLayout.LayoutParams(-1, -1)
+        }
+        val micBadge = micCornerBadge(sizeDp = 12)
+        container.addView(labelTv)
+        container.addView(micBadge)
 
         val triggerSlop = dp(14).toFloat()
         val stepPx = dp(12).toFloat().coerceAtLeast(1f)
@@ -1896,7 +1917,7 @@ class KeyboardService : InputMethodService() {
         var draggingCursor = false
         var voiceTriggered = false
 
-        btn.setOnTouchListener { v, event ->
+        container.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.isPressed = true
@@ -1925,7 +1946,8 @@ class KeyboardService : InputMethodService() {
                             cancelSpaceVoice()
                             draggingCursor = true
                             lastCursorX = event.rawX
-                            btn.text = "◀ 光标 ▶"
+                            labelTv.text = "◀ 光标 ▶"
+                            micBadge.visibility = View.GONE
                             vibrate(v)
                         }
                         if (draggingCursor) {
@@ -1953,7 +1975,8 @@ class KeyboardService : InputMethodService() {
                     v.isPressed = false
                     cancelSpaceVoice()
                     if (draggingCursor) {
-                        btn.text = "🎤空格"
+                        labelTv.text = "空格"
+                        if (!isPasswordField) micBadge.visibility = View.VISIBLE
                         draggingCursor = false
                     } else if (!voiceTriggered) {
                         onKey("空格")
@@ -1966,7 +1989,8 @@ class KeyboardService : InputMethodService() {
                     cancelSpaceVoice()
                     voiceTriggered = false
                     if (draggingCursor) {
-                        btn.text = "空格"
+                        labelTv.text = "空格"
+                        if (!isPasswordField) micBadge.visibility = View.VISIBLE
                         draggingCursor = false
                     }
                     true
@@ -1974,7 +1998,7 @@ class KeyboardService : InputMethodService() {
                 else -> false
             }
         }
-        return btn
+        return container
     }
 
     internal fun switchInputLayout(target: InputLayout, enableEnglish: Boolean? = null) {
@@ -2306,11 +2330,35 @@ class KeyboardService : InputMethodService() {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
         })
-        rightCol.addView(keyButton("空格", w = 0, isFunc = true, textSp = 14f).apply {
+        val numSpaceKey = FrameLayout(this).apply {
+            background = makeKeyBg(palette.funcBg, palette.funcPressed)
             layoutParams = LinearLayout.LayoutParams(-1, keyH()).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
             }
-        })
+            addView(TextView(this@KeyboardService).apply {
+                text = "空格"
+                textSize = 14f
+                setTextColor(palette.textPrimary)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = FrameLayout.LayoutParams(-1, -1)
+            })
+            addView(micCornerBadge(sizeDp = 11))
+            setOnClickListener {
+                vibrate(this)
+                onKey("空格")
+            }
+            setOnLongClickListener {
+                if (!isPasswordField) {
+                    vibrate(this, HapticFeedbackConstants.LONG_PRESS)
+                    startVoiceInput()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        rightCol.addView(numSpaceKey)
         rightCol.addView(keyButton("⏎", w = 0, isFunc = true, textSp = 20f).apply {
             layoutParams = LinearLayout.LayoutParams(-1, keyH() * 2 + dp(6)).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(3))
@@ -2587,6 +2635,7 @@ class KeyboardService : InputMethodService() {
             setOnClickListener {
                 if (hasComposing()) commitPinyin()
                 englishMode = !englishMode
+                voiceLangOverride = ""
                 if (!englishMode) shiftState = ShiftState.OFF
                 symbolMode = false
                 numberMode = false
@@ -2706,13 +2755,14 @@ class KeyboardService : InputMethodService() {
         bottomRight.addView(spaceKeyView())
         bottomRight.addView(punctKeyView(if (englishMode) "." else "。", if (englishMode) "。" else ".", w = 30))
         bottomRight.addView(keyButton(
-            label = "中/EN", w = 36, isFunc = true, active = englishMode, textSp = 12f,
+            label = "中/EN", w = 38, isFunc = true, active = englishMode, textSp = 12f,
             textColor = palette.textPrimary
         ).apply {
             text = modeLabelSpan()
             setOnClickListener {
                 if (hasComposing()) commitPinyin()
                 englishMode = !englishMode
+                voiceLangOverride = ""
                 if (!englishMode) shiftState = ShiftState.OFF
                 symbolMode = false
                 numberMode = false
@@ -2810,7 +2860,7 @@ class KeyboardService : InputMethodService() {
                         commitTextAndClear("$raw ", trackPrediction = false)
                         lastSpaceTapTime = System.currentTimeMillis()
                     } else {
-                        // 中文拼音模式下按空格：未选汉字时上屏拼音字母原文，已选一段时取尾部首选
+                        // 中文拼音模式下按空格（方案 A）：有中文/快捷短语/日期时间等有效候选上屏首选，否则上屏拼音原文
                         commitUnselected()
                         lastSpaceTapTime = 0L
                     }
@@ -2902,6 +2952,7 @@ class KeyboardService : InputMethodService() {
     }
 
     internal fun syncComposingToEditor() {
+        lastComposingSyncAtMs = android.os.SystemClock.uptimeMillis()
         if (hasComposing()) {
             val text = if (strokeMode) {
                 strokeEngine.formatStrokes(composing.toString())
@@ -3015,20 +3066,31 @@ class KeyboardService : InputMethodService() {
 
     /**
      * 终止键（空格/回车/标点）上屏（方案 A）：
-     * - 回车：26 键未选汉字时上屏拼音字母原文；
-     * - 空格/标点：有中文候选时选第一个中文（commitPinyin），无中文候选时直接上屏拼音字母原文；
-     * - 已选一段汉字或 T9/笔画/英文模式走 commitPinyin。
+     * - 回车：26 键拼音组合态直接上屏已选前缀 + 拼音字母原文；
+     * - 空格/标点：命中精确快捷短语、日期时间快捷码、中文候选或精确大小写英文词时走 commitPinyin，
+     *   无有效候选时直接上屏拼音字母原文；
+     * - 已选一段汉字（非回车）或 T9/笔画/英文模式走 commitPinyin。
      */
     internal fun commitUnselected(isEnter: Boolean = false) {
         if (!hasComposing()) return
         val isLetterPinyin = !t9Mode && !strokeMode && !isEnglishComposingMode()
-        val hasChineseCand = if (isLetterPinyin && selectedPrefix.isEmpty() && composing.isNotEmpty() && !isEnter) {
-            val top = queryPinyinCandidates(composing.toString(), limit = 1).firstOrNull()
-            top != null && top.text.any { it in '\u4e00'..'\u9fff' }
+        val hasPreferredCand = if (isLetterPinyin && selectedPrefix.isEmpty() && composing.isNotEmpty() && !isEnter) {
+            val rawLower = composing.toString().lowercase()
+            val hasExactQuick = !isPasswordField && quickPhrases.containsKey(rawLower)
+            val isDateTimeShortcut = rawLower in setOf("rq", "riqi", "sj", "shijian", "xq", "xingqi")
+            if (hasExactQuick || isDateTimeShortcut) {
+                true
+            } else {
+                val top = queryPinyinCandidates(composing.toString(), limit = 1).firstOrNull()
+                top != null && (
+                    top.text.any { it in '\u4e00'..'\u9fff' } ||
+                        top.text.equals(rawLower, ignoreCase = true)
+                    )
+            }
         } else {
             false
         }
-        if (!TerminatorCommit.commitRaw(isLetterPinyin, selectedPrefix.length, composing.length, hasChineseCand, isEnter)) {
+        if (!TerminatorCommit.commitRaw(isLetterPinyin, selectedPrefix.length, composing.length, hasPreferredCand, isEnter)) {
             commitPinyin()
             return
         }
@@ -3039,7 +3101,7 @@ class KeyboardService : InputMethodService() {
         } else {
             composing.toString()
         }
-        commitTextAndClear(raw, trackPrediction = false)
+        commitTextAndClear(selectedPrefix.toString() + raw, trackPrediction = false)
     }
 
     internal fun commitPinyin() {
@@ -3062,14 +3124,14 @@ class KeyboardService : InputMethodService() {
             if (!isPasswordField && !sessionDirty && sessionPinyin.isNotEmpty()) {
                 val full = sessionPinyin.toString()
                 if (t9Mode && !englishMode) {
-                    engine.recordT9Selection(full, finalSimp, lastCommitted)
+                    engine.recordT9Selection(full, finalSimp, lastCommitted, prevCommitted)
                 } else {
                     val learnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
                         engine.decodeShuangpin(shuangpinScheme, full).replace("'", "")
                     } else {
                         full.replace("'", "")
                     }
-                    engine.recordSelection(learnPy, finalSimp, lastCommitted)
+                    engine.recordSelection(learnPy, finalSimp, lastCommitted, prevCommitted)
                 }
             }
             commitTextAndClear(finalText, trackPrediction = true, predictionKey = finalSimp)
@@ -3092,9 +3154,9 @@ class KeyboardService : InputMethodService() {
             if (t9Mode && !englishMode) {
                 if (selectedPrefixSimp.isNotEmpty()) engine.recordT9Selection(curPy, best.text)
                 if (!sessionDirty && sessionPinyin.isNotEmpty()) {
-                    engine.recordT9Selection(sessionPinyin.toString(), finalSimp, lastCommitted)
+                    engine.recordT9Selection(sessionPinyin.toString(), finalSimp, lastCommitted, prevCommitted)
                 } else if (selectedPrefixSimp.isEmpty()) {
-                    engine.recordT9Selection(curPy, best.text, lastCommitted)
+                    engine.recordT9Selection(curPy, best.text, lastCommitted, prevCommitted)
                 }
             } else {
                 val curLearnPy = if (shuangpinScheme != ShuangpinScheme.NONE && !englishMode) {
@@ -3109,9 +3171,9 @@ class KeyboardService : InputMethodService() {
                     } else {
                         sessionPinyin.toString().replace("'", "")
                     }
-                    engine.recordSelection(fullPy, finalSimp, lastCommitted)
+                    engine.recordSelection(fullPy, finalSimp, lastCommitted, prevCommitted)
                 } else if (selectedPrefixSimp.isEmpty()) {
-                    engine.recordSelection(curLearnPy, best.text, lastCommitted)
+                    engine.recordSelection(curLearnPy, best.text, lastCommitted, prevCommitted)
                 }
             }
         }
@@ -3289,15 +3351,22 @@ class KeyboardService : InputMethodService() {
         editorCandEnd = candidatesEnd
         // 用户点按/方向键把光标移入组合区时，记住相对偏移供下一次插入/退格定位
         val total = composingTotal()
+        val withinSyncWindow = (android.os.SystemClock.uptimeMillis() - lastComposingSyncAtMs) <= 300L
         if (total > 0 && candidatesStart >= 0 && candidatesEnd - candidatesStart == total &&
             newSelStart == newSelEnd && newSelStart in candidatesStart..candidatesEnd
         ) {
-            composingCursorRel = newSelStart - candidatesStart
+            val newRel = newSelStart - candidatesStart
+            val changed = (newRel != composingCursorRel)
+            composingCursorRel = newRel
+            if (changed && pinyinEditing) refreshPinyinStrip()
         } else if (
-            ComposingCursor.shouldForget(composingCursorRel, total, candidatesStart, candidatesEnd, newSelStart, newSelEnd)
+            ComposingCursor.shouldForgetOnUpdate(
+                composingCursorRel, total, candidatesStart, candidatesEnd, newSelStart, newSelEnd, withinSyncWindow
+            )
         ) {
-            // 光标移出组合区或候选区跨度已变：清掉旧偏移，避免下次退格/插入删错位置
+            // 光标移出组合区或非本端同步窗口内跨度失效：清掉旧偏移，避免下次退格/插入删错位置
             clearComposingCursor()
+            if (pinyinEditing) refreshPinyinStrip()
         }
     }
 

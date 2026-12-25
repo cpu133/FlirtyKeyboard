@@ -187,9 +187,11 @@ internal fun KeyboardService.buildVoicePanel(panelHeight: Int): View {
     val cancelBtn = Button(this).apply {
         text = "✕ 取消"
         isAllCaps = false
-        textSize = 14f
+        textSize = 13f
         setTextColor(palette.textPrimary)
         background = makeKeyBg(palette.funcBg, palette.funcPressed)
+        setPadding(dp(4), 0, dp(4), 0)
+        minWidth = 0; minimumWidth = 0; maxLines = 1; includeFontPadding = false
         layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
             setMargins(0, 0, dp(4), 0)
         }
@@ -201,9 +203,11 @@ internal fun KeyboardService.buildVoicePanel(panelHeight: Int): View {
     val retryBtn = Button(this).apply {
         text = "🔄 重说"
         isAllCaps = false
-        textSize = 14f
+        textSize = 13f
         setTextColor(palette.textAccent)
         background = makeKeyBg(palette.funcBg, palette.funcPressed)
+        setPadding(dp(4), 0, dp(4), 0)
+        minWidth = 0; minimumWidth = 0; maxLines = 1; includeFontPadding = false
         layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
             setMargins(dp(4), 0, dp(4), 0)
         }
@@ -214,9 +218,11 @@ internal fun KeyboardService.buildVoicePanel(panelHeight: Int): View {
     val doneBtn = Button(this).apply {
         text = "✔ 完成上屏"
         isAllCaps = false
-        textSize = 14f
+        textSize = 13f
         setTextColor(palette.textPrimary)
         background = makeKeyBg(palette.activeBg, palette.activePressed)
+        setPadding(dp(4), 0, dp(4), 0)
+        minWidth = 0; minimumWidth = 0; maxLines = 1; includeFontPadding = false
         layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
             setMargins(dp(4), 0, 0, 0)
         }
